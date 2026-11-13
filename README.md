@@ -1,6 +1,6 @@
 # pyGaiafits
 
-Publicly released alongside the manuscript "A Joint Study of Epoch Astrometry and Radial Velocities of Gaia-4b" by Kanodia et al. (submitted to AAS journals)
+Publicly released alongside the manuscript "A Joint Study of Epoch Astrometry and Radial Velocities of Gaia-4b" by Kanodia et al. (accepted for publication in AAS journals, arXiv:2611.15537)
 
 
 [![DOI](https://zenodo.org/badge/1378793383.svg)](https://doi.org/10.5281/zenodo.23902098)
@@ -216,7 +216,7 @@ Sampling uses `tune=3000`, `draws=1500` per chain and dominates the runtime.
 # Citation
 
 If you use `pyGaiafits` in your work, please cite "A Joint Study of Epoch Astrometry
-and Radial Velocities of Gaia-4b" by Kanodia et al. (submitted to AAS journals), along with the software it is built on:
+and Radial Velocities of Gaia-4b" by Kanodia et al. (accepted for publication in AAS journals, arXiv:2611.15537), along with the software it is built on:
 
 **Orbit modelling and inference**
 
