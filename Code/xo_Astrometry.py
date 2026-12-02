@@ -172,7 +172,7 @@ except:
 print(pwd)
 sys.path.append(pwd)
 
-from xo_utils import FilterRVData, load_epoch_astrometry, scan_orbit_init
+from xo_utils import FilterRVData, load_dr4prerelease_epoch_astrometry, load_dr4_epoch_astrometry, scan_orbit_init
 from xo_ResultPlots import PlotRVCurve, PlotAstroAL, PlotAstroSky
 from Config import DataParentDirectory
 
@@ -199,7 +199,8 @@ def SingleStarAstrometry(Data, dt, dRA, dDec, PMRA, PMDec, Parallax):
     Parameters
     ----------
     Data : pandas.DataFrame
-        Epoch astrometry from load_epoch_astrometry. Only the Theta
+        Epoch astrometry from load_dr4prerelease_epoch_astrometry or
+        load_dr4_epoch_astrometry. Only the Theta
         (scan position angle, radians) and ParallaxFactorAl columns are
         read here.
     dt : array_like
@@ -260,6 +261,11 @@ RunName = 'TestBinaryFit'
 FitBinary = True
 FitRV = False
 
+# Gaia DR4 epoch astrometry file for the star: the archive's .fits or a
+# Bhumi .h5. Set to None to read the DR4 pre-release VOTable (XML_Path)
+# instead. --astro-file overrides this.
+AstroFile = os.path.join(DataParentDirectory, "Gaia4",
+                         "EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits")
 
 GuessOrbit = True
 LinRVTrend = False    
@@ -283,8 +289,13 @@ parser.add_argument("--SOURCE_ID", required=False, type=int, default=None, help=
 parser.add_argument("--Analysis", choices=["Single", "Binary", "Binary+RV"], default=None)
 parser.add_argument("--rv-csv", required=False, type=str, default=None,
 	help="Path to a combined RV csv (columns: bjd, rv, e_rv, inst) required for --Analysis Binary+RV")
+parser.add_argument("--astro-file", required=False, type=str, default=None,
+	help="Gaia DR4 epoch astrometry file (archive .fits or Bhumi .h5); overrides AstroFile set near the top")
 
 args = vars(parser.parse_args())
+
+if args['astro_file'] is not None:
+	AstroFile = args['astro_file']
 
 if args['StarName'] is not None:
 	StarName = args['StarName']
@@ -343,7 +354,10 @@ print("The script is currently setup to load the DR4 pre-release astrometry but 
 ########################################
 ########################################
 
-AstroDataset = load_epoch_astrometry(xml_path=XML_Path, source_id=SOURCE_ID, only_used_by_agis=True)
+if AstroFile is not None:
+    AstroDataset = load_dr4_epoch_astrometry(AstroFile, only_used_by_agis=True)
+else:
+    AstroDataset = load_dr4prerelease_epoch_astrometry(xml_path=XML_Path, source_id=SOURCE_ID, only_used_by_agis=True)
 # Sorting by dt is load-bearing, not cosmetic: PlotAstroAL pairs model
 # and data element-wise in its residual panel and is only correct for a
 # time-ordered table (see its docstring). reset_index() without drop=True

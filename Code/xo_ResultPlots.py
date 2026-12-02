@@ -345,7 +345,8 @@ def PlotAstroAL(data, soln=None, trace=None, outdir=None, label='',
     Parameters
     ----------
     data : pandas.DataFrame
-        Epoch astrometry from load_epoch_astrometry. The columns t_jyear,
+        Epoch astrometry from load_dr4prerelease_epoch_astrometry or
+        load_dr4_epoch_astrometry. The columns t_jyear,
         w, w_err and (for binning) transit_id are read.
     soln, trace : dict or pymc3.MultiTrace, optional
         Give exactly one. Must contain ModelKey, and OrbitKey too when
@@ -499,7 +500,8 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
     Parameters
     ----------
     data : pandas.DataFrame
-        Epoch astrometry from load_epoch_astrometry; t_jyear, w, w_err
+        Epoch astrometry from load_dr4prerelease_epoch_astrometry or
+        load_dr4_epoch_astrometry; t_jyear, w, w_err
         and transit_id are read.
     soln, trace : dict or pymc3.MultiTrace, optional
         Give exactly one. Both cases need RA_model_SS, Dec_model_SS and

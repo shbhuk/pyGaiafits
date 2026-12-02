@@ -6,7 +6,7 @@ Support library for the Gaia DR4 pre-release epoch-astrometry fits driven by
 Three groups of functions live here.
 
 Reading epoch astrometry
-    ``load_epoch_astrometry`` turns the raw DR4 pre-release VOTable into a
+    ``load_dr4prerelease_epoch_astrometry`` turns the raw DR4 pre-release VOTable into a
     flat, one-row-per-CCD-observation DataFrame for a single source. It is
     backed by two readers -- ``_rows_via_astropy`` and the dependency-free
     ``_parse_binary2_votable`` -- and by ``_jd_to_jyear``.
@@ -41,7 +41,7 @@ Gaia epoch times are on the TCB scale, which differs from TDB by ~24 s with
 a slowly growing offset. No TCB-to-TDB conversion is applied anywhere in
 this module.
 
-Columns returned by load_epoch_astrometry
+Columns returned by load_dr4prerelease_epoch_astrometry
 -----------------------------------------
     ``t_jyear``           observation time, Julian year (TCB)
     ``dt``                ``t_jyear`` - 2017.5, in Julian years
@@ -214,7 +214,7 @@ def _parse_binary2_votable(path):
     return fields, rows, timeorigin
 
 
-def load_epoch_astrometry(xml_path, source_id, use_astropy=True,
+def load_dr4prerelease_epoch_astrometry(xml_path, source_id, use_astropy=True,
                           only_used_by_agis=True):
     """
     Return a flat per-CCD-observation DataFrame for one source.
@@ -345,6 +345,75 @@ def load_epoch_astrometry(xml_path, source_id, use_astropy=True,
     return data
 
 
+def load_dr4_epoch_astrometry(path, only_used_by_agis=True):
+    """
+    Gaia DR4 epoch astrometry for one star, from the archive's DataLink FITS
+    file (EPOCH_ASTROMETRY_Gaia_DR4_<source_id>.fits) or a Bhumi HDF5 export
+    (gaia_dr4_<source_id>.h5), returned with the same columns as
+    load_dr4prerelease_epoch_astrometry.
+
+    Both files have one row per transit, with the per-CCD values as arrays
+    (variable length in FITS, NaN-padded to 10 in HDF5). Times are
+    obs_time_tcb + obs_time_bary_corr (ns since JD 2455197.5 TCB), i.e.
+    barycentric, as in ESA's gaiasupdate; load_dr4prerelease_epoch_astrometry leaves out
+    the bary_corr term (at most ~8 min).
+    """
+    if path.endswith((".h5", ".hdf5")):
+        import h5py
+        with h5py.File(path, "r") as f:
+            g = f["timeseries/epoch_astrometry"]
+            cols = {name: g[name][()] for name in g}
+            source_id = int(f.attrs["source_id"])
+        ra0, dec0, jdref = cols["ra0"], cols["dec0"], JD_J2010
+    else:
+        from astropy.table import Table
+        cols = Table.read(path, hdu=1)
+        # The archive header repeats some keywords (JDREF, TIMESYS, TIMEREF);
+        # astropy then stores a list, so take the first value.
+        def header_value(key, default=None):
+            value = cols.meta.get(key, default)
+            return value[0] if isinstance(value, (list, tuple)) else value
+        source_id = int(header_value("SOURCEID"))
+        ra0 = np.full(len(cols), float(header_value("RA0")))
+        dec0 = np.full(len(cols), float(header_value("DEC0")))
+        jdref = float(header_value("JDREF", JD_J2010))
+
+    rec = []
+    for i in range(len(cols["transit_id"])):
+        t_ns = np.asarray(cols["obs_time_tcb"][i], dtype=float)
+        n = len(t_ns)
+        if n == 0:
+            continue
+        jd = jdref + (t_ns + float(cols["obs_time_bary_corr"][i])) * 1e-9 / 86400.0
+        jyear = _jd_to_jyear(jd)
+        rec.append(pd.DataFrame(dict(
+            t_jyear=jyear,
+            dt=jyear - DR4_REF_EPOCH_JYEAR,
+            Theta=np.deg2rad(np.asarray(cols["scan_pos_angle"][i], dtype=float)),
+            ParallaxFactorAl=np.full(n, float(cols["parallax_factor_al"][i])),
+            ParallaxFactorAc=np.full(n, float(cols["parallax_factor_ac"][i])),
+            RA0=np.full(n, ra0[i]),
+            Dec0=np.full(n, dec0[i]),
+            w=np.asarray(cols["centroid_pos_al"][i], dtype=float),
+            w_err=np.asarray(cols["centroid_pos_error_al"][i], dtype=float),
+            used=np.asarray(cols["used_by_agis_al"][i], dtype=bool),
+            transit_id=np.full(n, int(cols["transit_id"][i]), dtype=np.int64),
+        )))
+
+    # Same quality mask as load_dr4prerelease_epoch_astrometry (NaN padding and a missing
+    # bary_corr fail the finite test)
+    data = pd.concat(rec, ignore_index=True)
+    n0 = len(data)
+    good = np.isfinite(data[["w", "w_err", "Theta", "ParallaxFactorAl", "t_jyear"]].values).all(axis=1)
+    good &= data["w_err"].values > 0
+    if only_used_by_agis:
+        good &= data["used"].values
+    data = data[good].reset_index(drop=True)
+    print("source %d: %d CCD observations kept (of %d), %.2f - %.2f (Julian year)"
+          % (source_id, len(data), n0, data["t_jyear"].min(), data["t_jyear"].max()))
+    return data
+
+
 def _kepler_E(M: np.ndarray, e: float, max_iter: int = 100, tol: float = 1e-8) -> np.ndarray:
     """
     Solves Kepler's Equation: M = E - e * sin(E) using Newton-Raphson iteration.
@@ -397,7 +466,8 @@ def scan_orbit_init(data, map_soln=None, P_min=None, P_max=None, oversample=10.0
     Parameters
     ----------
     data : pandas.DataFrame
-        Epoch astrometry from load_epoch_astrometry. The columns dt,
+        Epoch astrometry from load_dr4prerelease_epoch_astrometry or
+        load_dr4_epoch_astrometry. The columns dt,
         Theta, w, w_err and ParallaxFactorAl are used.
     map_soln : dict, optional
         A single-star MAP solution (keys dRA, dDec, PMRA, PMDec,
