@@ -39,7 +39,7 @@ echo "Using $(srun -n1 hostname) for rank 0"
 
 #python xo_Astrometry.py --StarName "GaiaBH3" --Analysis "Binary+RV" --rv-csv "/resnick/groups/carnegie_poc/skanodia/RunExoplanetRVs/Data/GaiaTesting/data/GaiaBH3_rvs.csv"
 
-python xo_Astrometry.py --StarName "Gaia4" --RunName "NewDR4" --Analysis "Binary" --astro-file "/home/skanodia/resgroupdir/pyGaiafits/Data/Gaia4/EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits" --rv-csv "/home/skanodia/resgroupdir/pyGaiafits/Data/Gaia4/Gaia4b_GummiHARPSN_HPF2026.csv"
+python xo_Astrometry.py --StarName "Gaia4" --RunName "NewDR4" --Analysis "Binary+RV" --astro-file "/home/skanodia/resgroupdir/pyGaiafits/Data/Gaia4/EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits" --rv-csv "/home/skanodia/resgroupdir/pyGaiafits/Data/Gaia4/Gaia4b_GummiHARPSN_HPF2026.csv"
 
 
 time_end=`date '+%T%t%d_%h_06'`

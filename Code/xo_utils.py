@@ -366,17 +366,29 @@ def load_dr4_epoch_astrometry(path, only_used_by_agis=True):
             source_id = int(f.attrs["source_id"])
         ra0, dec0, jdref = cols["ra0"], cols["dec0"], JD_J2010
     else:
+        from astropy.io import fits
         from astropy.table import Table
         cols = Table.read(path, hdu=1)
-        # The archive header repeats some keywords (JDREF, TIMESYS, TIMEREF);
-        # astropy then stores a list, so take the first value.
-        def header_value(key, default=None):
-            value = cols.meta.get(key, default)
-            return value[0] if isinstance(value, (list, tuple)) else value
-        source_id = int(header_value("SOURCEID"))
-        ra0 = np.full(len(cols), float(header_value("RA0")))
-        dec0 = np.full(len(cols), float(header_value("DEC0")))
-        jdref = float(header_value("JDREF", JD_J2010))
+        # Header keywords come from the raw header, not cols.meta: Table.read
+        # handles time keywords (JDREF, TIMESYS, ...) specially and may drop
+        # keywords from meta depending on the astropy version. The archive
+        # header repeats some keywords (the raw header gives the first) and
+        # may leave RA0/DEC0 blank; a blank or missing value gives the
+        # default. RA0/Dec0 are only carried along as columns.
+        header = fits.getheader(path, 1)
+
+        def header_float(key, default=np.nan):
+            try:
+                return float(header[key])
+            except (KeyError, TypeError, ValueError):
+                return default
+        try:
+            source_id = int(header["SOURCEID"])    # int, not float: 19 digits
+        except (KeyError, TypeError, ValueError):
+            source_id = -1
+        ra0 = np.full(len(cols), header_float("RA0"))
+        dec0 = np.full(len(cols), header_float("DEC0"))
+        jdref = header_float("JDREF", JD_J2010)
 
     rec = []
     for i in range(len(cols["transit_id"])):
