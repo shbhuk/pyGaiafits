@@ -274,7 +274,7 @@ def PlotRVCurve(RVDict, RV_GP=False,
 def ResidualPlots(xdata, ydata,
                   xmodel, ymodel, ymodel_sigma=None,
                   Title='', Xlabel='', Ylabel='', Ymodellabel='',
-                  ResidScale=1e6, ResidUnits='ppm'):
+                  ResidScale=1e6, ResidUnits='ppm', yerr=None):
     """
     Generic two-panel figure: data with a model over it, residuals below.
 
@@ -299,6 +299,10 @@ def ResidualPlots(xdata, ydata,
         Scale factor and label for the residual scatter quoted in the
         lower panel's legend. The 1e6 / 'ppm' defaults suit relative
         flux; the astrometry callers pass 1.0 / 'mas'.
+    yerr : array_like, optional
+        1-sigma uncertainties of ydata. When given, their median (times
+        ResidScale) is quoted next to the scatter in the residual legend,
+        so the two can be compared at a glance.
 
     Returns
     -------
@@ -311,8 +315,11 @@ def ResidualPlots(xdata, ydata,
     axes[0].plot(xmodel, ymodel, color='b', label=Ymodellabel,
                  markersize=3, alpha=0.7, rasterized=True)
     R = np.nanstd(ydata - ymodel)*ResidScale
+    ResidLabel = "Sigma = {:.2f} {}".format(R, ResidUnits)
+    if yerr is not None:
+        ResidLabel += ", median error {:.2f} {}".format(np.nanmedian(yerr)*ResidScale, ResidUnits)
     axes[1].scatter(xdata, ydata - ymodel, c='k',
-                    label="Sigma = {:.2f} {}".format(R, ResidUnits), s=3, alpha=0.3, rasterized=True)
+                    label=ResidLabel, s=3, alpha=0.3, rasterized=True)
     if ymodel_sigma is not None:
         art = axes[0].fill_between(
             xmodel, ymodel_sigma[0], ymodel_sigma[1], color='b', alpha=0.4)
@@ -412,7 +419,7 @@ def PlotAstroAL(data, soln=None, trace=None, outdir=None, label='',
                               ymodel_sigma=YSigma,
                               Title=Title, Xlabel="Time [Julian year]",
                               Ylabel=Ylabel, Ymodellabel=Ymodellabel,
-                              ResidScale=1.0, ResidUnits='mas')
+                              ResidScale=1.0, ResidUnits='mas', yerr=wErr)
  
     # Epoch weighted means over the top, on both panels. The upper panel
     # bins whatever is being displayed there (the abscissa, or the
@@ -429,7 +436,8 @@ def PlotAstroAL(data, soln=None, trace=None, outdir=None, label='',
         tB, rB, eB = BinByEpoch(t, wObs - w_med, wErr, EpochID)
         axes[1].errorbar(tB, rB, yerr=eB, fmt='o', ms=4, color='r', capsize=2,
                          lw=1.2, zorder=5,
-                         label='epoch mean, RMS {:.3f} mas'.format(np.nanstd(rB)))
+                         label='epoch mean, RMS {:.3f} mas, median error {:.3f} mas'.format(
+                             np.nanstd(rB), np.nanmedian(eB)))
         axes[0].legend(fontsize=10)
         axes[1].legend(fontsize=10)
  
@@ -547,13 +555,14 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         Chi2 = np.nansum((Resid / wErr) ** 2)
         NData = int(np.sum(np.isfinite(Resid)))
         Ax.errorbar(t, Resid, yerr=wErr, fmt='.k', ms=3, alpha=VisitAlpha,
-                    label="RMS {:.2f} mas, chi2/N = {:.2f}".format(
-                        np.nanstd(Resid), Chi2 / max(NData, 1)))
+                    label="RMS {:.2f} mas, median error {:.2f} mas, chi2/N = {:.2f}".format(
+                        np.nanstd(Resid), np.nanmedian(wErr), Chi2 / max(NData, 1)))
         if DoBin:
             tB, yB, eB = BinByEpoch(t, Resid, wErr, EpochID)
             Ax.errorbar(tB, yB, yerr=eB, fmt='o', ms=4, color='k', capsize=2,
                         lw=1.2, zorder=5,
-                        label="epoch mean, RMS {:.3f} mas".format(np.nanstd(yB)))
+                        label="epoch mean, RMS {:.3f} mas, median error {:.3f} mas".format(
+                            np.nanstd(yB), np.nanmedian(eB)))
         Ax.axhline(0, color='0.5', lw=0.8)
         Ax.set_xlabel("Time [Julian year]")
         Ax.set_ylabel("Residual [mas]")
