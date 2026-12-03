@@ -179,7 +179,7 @@ print(pwd)
 sys.path.append(pwd)
 
 from xo_utils import FilterRVData, load_dr4prerelease_epoch_astrometry, load_dr4_epoch_astrometry, scan_orbit_init
-from xo_ResultPlots import PlotRVCurve, PlotAstroAL, PlotAstroSky
+from xo_ResultPlots import PlotRVCurve, PlotPhaseFoldedRV_MCMC, PlotAstroAL, PlotAstroSky
 from Config import DataParentDirectory
 
 
@@ -1005,6 +1005,8 @@ df.to_csv(os.path.join(ResultDirectory, 'ChainSummary_{}.csv'.format(RunName)), 
 if FitBinary & FitRV:
     MCMCPosterior = PlotRVCurve(RVDict=RVDict, RV_GP=False,
     		trace=trace, MakePlots=False, Title='MCMC\n' + LooText, NPlanets=1)
+    MCMCPhaseFoldedRV = PlotPhaseFoldedRV_MCMC(RVDict=RVDict, RV_GP=False,
+    		trace=trace, MakePlots=False, NPlanets=1)
     
 
 ########################################################################
@@ -1012,7 +1014,8 @@ if FitBinary & FitRV:
 # ----------------------------------------------------------------------
 # Collect the figures into one multi-page PDF, in this order: orbit
 # initialization, initial RV model, MAP AL plot, MAP sky plot, MCMC AL
-# plot, MCMC sky plot, summary table, trace plot, RV posterior. The AL
+# plot, MCMC sky plot, summary table, trace plot, RV posterior, phase-folded
+# RVs (one page per planet). The AL
 # plot kept is the single-star one in Single mode and the orbit-isolated
 # binary one otherwise.
 # ----------------------------------------------------------------------
@@ -1038,6 +1041,8 @@ pp.savefig(TraceFigure)
 
 if FitBinary & FitRV: 
     pp.savefig(MCMCPosterior)
+    for PhaseFoldedFigure in MCMCPhaseFoldedRV:
+        pp.savefig(PhaseFoldedFigure)
 
 pp.close()
 print(f"{'='*9}\nAll Done!\n{'='*9}")
