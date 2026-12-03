@@ -198,7 +198,10 @@ import configparser
 import shutil
 
 import astropy.units as u
+import astropy.constants as ac
 AuPerYearInMetresPerSecond = (1.0 * u.au / u.yr).to_value(u.m / u.s)
+# Fixed-point iterations for the companion masses; each contracts the error by at most 2/3
+CompanionMassIterations = 50
 
 try:
 	pwd = os.path.dirname(os.path.abspath(__file__))
@@ -611,8 +614,8 @@ if FitBinary:
     print("Now to binary star fit" + (" + RV" if FitRV else ""))    
     with pm.Model() as model:
         
-        # Stellar mass (Msun) from the config, as in pyexofits. Not used by the
-        # model yet; it is there for the companion mass, to be added.
+        # Stellar mass (Msun) from the config, as in pyexofits. Its prior is
+        # all it has: it only enters the companion masses (m2_astro, m2_spec).
         BoundedNormal = pm.Bound(pm.Normal, lower=0, upper=1.5)
         m_star = BoundedNormal("m_star", mu=M_star[0], sd=M_star[1], testval=M_star[0])
 
@@ -756,6 +759,18 @@ if FitBinary:
         pm.Deterministic("omega_deg", ((omega + np.pi) * 180.0 / np.pi) % 360.0) # Argument of periastron
         pm.Deterministic("Omega_deg", ((Omega + np.pi) * 180.0 / np.pi) % 360.0) # Longitude of Ascending Node
         tperi = pm.Deterministic("tperi", period_years * phase / (2.0 * np.pi))  # yr, J2017.5
+
+        # Astrometric companion mass, from the photocentre amplitude, solved
+        # by fixed-point iteration as in ConvertMassFunction_to_Masses.py:
+        #     m2 <- a0_au * (m_star + m2)^(2/3) / (G Msun / (4 pi^2) * P^2)^(1/3)
+        # with a0 in au, masses in Msun and P in years. Assumes a dark
+        # companion (photocentre = primary). In Msun and Mjup.
+        KeplerPeriodTerm = (ac.G * u.Msun * u.yr**2 / (4.0 * np.pi**2 * u.au**3)).decompose().value * period_years**2
+        CompanionMassAstrometric = a0_au * m_star**(2.0/3.0) / KeplerPeriodTerm**(1.0/3.0)
+        for _ in range(CompanionMassIterations):
+            CompanionMassAstrometric = a0_au * (m_star + CompanionMassAstrometric)**(2.0/3.0) / KeplerPeriodTerm**(1.0/3.0)
+        m2_astro = pm.Deterministic("m2_astro", CompanionMassAstrometric)
+        pm.Deterministic("m2_astro_mjup", m2_astro * u.Msun.to(u.Mjup))
         
         # Thiele-Innes constants in mas, tracked for comparison with
         # catalogue-style (A, B, F, G) solutions. They are invariant under
@@ -837,6 +852,21 @@ if FitBinary:
                 K_RV = pm.Deterministic("K_RV", tt.exp(logK_RV))
 
             K0 = pm.Deterministic("K0", tt.reshape(K_RV, (1,)))                
+
+            # Spectroscopic companion mass from the mass function, solved by
+            # fixed-point iteration as in ConvertMassFunction_to_Masses.py:
+            #     m2 <- [f (m_star + m2)^2 / sin^3(i)]^(1/3)
+            # In Msun and Mjup. With DeriveKfromA0 = True, K follows from a0,
+            # so this equals m2_astro.
+            # f = P K^3 (1 - e^2)^1.5 / (2 pi G), with P in days and K in m/s, in Msun
+            MassFunction = (u.day * (u.m / u.s)**3 / (2.0 * np.pi * ac.G)).to_value(u.Msun) * period * K_RV**3 * (1.0 - ecc**2)**1.5
+            SinInclinationCubed = tt.sin(incl)**3
+            CompanionMassSpectroscopic = (MassFunction * m_star**2 / SinInclinationCubed)**(1.0/3.0)
+            for _ in range(CompanionMassIterations):
+                CompanionMassSpectroscopic = (MassFunction * (m_star + CompanionMassSpectroscopic)**2 / SinInclinationCubed)**(1.0/3.0)
+            m2_spec = pm.Deterministic("m2_spec", CompanionMassSpectroscopic)
+            pm.Deterministic("m2_spec_mjup", m2_spec * u.Msun.to(u.Mjup))
+            pm.Deterministic("m2sini_mjup", m2_spec * tt.sin(incl) * u.Msun.to(u.Mjup))
             
             # Shared systemic RV trend: linear + quadratic in years,
             # relative to X_RVs_Ref (mean RV time, in BJD)
@@ -1109,6 +1139,15 @@ if FitBinary:
     var_names.append("B_TI")  
     var_names.append("F_TI")  
     var_names.append("G_TI")      
+    # Companion masses: in the summary table only, not the trace or corner plots
+    var_names.append("m_star")
+    var_names.append("m2_astro")
+    var_names.append("m2_astro_mjup")
+
+if FitRV:
+    var_names.append("m2_spec")
+    var_names.append("m2_spec_mjup")
+    var_names.append("m2sini_mjup")
     
 ########################################################################
 with model:
