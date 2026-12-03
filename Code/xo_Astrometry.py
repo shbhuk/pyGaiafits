@@ -564,235 +564,224 @@ if FitBinary:
         
         ############################################        
         ############################################          
-        # Always true here -- this whole block already sits inside
-        # `if FitBinary:` -- so the test is redundant.
-        if FitBinary:
-        
-            # # Companion mass
-            # LogMp = pm.Uniform('LogMp', lower=np.log(1e-3), upper=np.log(1e3), testval=np.log(1)) # solar masses
-            # Mp = pm.Deterministic('Mp', tt.exp(LogMp))
-            
-            # Binary Modelling 
-            if not GuessOrbit:
-                logPeriod = pm.Uniform('logPeriod', lower=np.log(10/365.25), upper=np.log(1e4/365.25), testval=np.log(1e3/365.25)) # years
-                loga0 = pm.Uniform('loga0', lower=np.log(1), upper=np.log(1000), testval=np.log(1e2)) # mas
-                cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=0) 
     
-                # sqrt(e)*cos(omega), sqrt(e)*sin(omega)
-                ecs = pmx.UnitDisk("ecs", testval=np.array([0.5, 0.5]))
-                Omega = pmx.Angle("Omega", testval=60*np.pi/180)
-                phase = pmx.Angle("phase", testval=60*np.pi/180)
-            
-            # Seeded priors. logPeriod is Normal in log-years with sd 0.7
-            # (roughly a factor of 2 in P); loga0 is Normal in log-mas with
-            # sd 2.0, i.e. essentially only a starting point.
-            else:
-                logPeriod = pm.Normal('logPeriod', mu=np.log(InitBinaryOrbitPriors['P_days']/365.25), sd=0.7, 
-                                      testval=np.log(InitBinaryOrbitPriors['P_days']/365.25)) # years
-                loga0 = pm.Normal("loga0", mu=np.log(InitBinaryOrbitPriors["a0"]), sd=2.0,
-                              testval=np.log(InitBinaryOrbitPriors["a0"]))
-                cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=InitBinaryOrbitPriors['cosi']) 
-                # ecs = sqrt(e) * (cos omega, sin omega). A circular grid
-                # solution is nudged to sqrt(e) = 0.05 so the sampler does not
-                # start at the disk centre, where omega is undefined.
-                se = np.sqrt(InitBinaryOrbitPriors["e"]) if InitBinaryOrbitPriors["e"] > 0 else 0.05
-                ecs = pmx.UnitDisk("ecs", testval=np.array(
-                    [se * np.cos(InitBinaryOrbitPriors["omega"]), se * np.sin(InitBinaryOrbitPriors["omega"])]))
-                Omega = pmx.Angle("Omega", testval=InitBinaryOrbitPriors["Omega"])
-                phase = pmx.Angle("phase", testval=InitBinaryOrbitPriors["phase"])
+        # # Companion mass
+        # LogMp = pm.Uniform('LogMp', lower=np.log(1e-3), upper=np.log(1e3), testval=np.log(1)) # solar masses
+        # Mp = pm.Deterministic('Mp', tt.exp(LogMp))
         
-            
-            # Derived Campbell elements. ecc = |ecs|^2 and
-            # omega = atan2(ecs_y, ecs_x); sampling in the unit disk avoids the
-            # e-omega degeneracy at low e. tperi is in years since J2017.5, on
-            # the same axis as dt.
-            period_years = pm.Deterministic('period_years', tt.exp(logPeriod))
-            period = pm.Deterministic('period', period_years * 365.25)
-            a0_mas = pm.Deterministic("a0_mas", tt.exp(loga0))     # mas  
-            a0_au = pm.Deterministic("a0_au", a0_mas / Parallax)   # AU
-            
-            incl = pm.Deterministic('incl', tt.arccos(cosi))
-            pm.Deterministic("incl_deg", incl * 180.0 / np.pi)
+        # Binary Modelling 
+        if not GuessOrbit:
+            logPeriod = pm.Uniform('logPeriod', lower=np.log(10/365.25), upper=np.log(1e4/365.25), testval=np.log(1e3/365.25)) # years
+            loga0 = pm.Uniform('loga0', lower=np.log(1), upper=np.log(1000), testval=np.log(1e2)) # mas
+            cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=0) 
+
+            # sqrt(e)*cos(omega), sqrt(e)*sin(omega)
+            ecs = pmx.UnitDisk("ecs", testval=np.array([0.5, 0.5]))
+            Omega = pmx.Angle("Omega", testval=60*np.pi/180)
+            phase = pmx.Angle("phase", testval=60*np.pi/180)
         
-            ecc = pm.Deterministic("ecc", tt.sum(ecs ** 2))
-            omega = pm.Deterministic("omega", tt.arctan2(ecs[1], ecs[0]))
-            # pm.Deterministic("omega_deg", omega * 180.0 / np.pi) # Argument of periastron
-            # pm.Deterministic("Omega_deg", Omega * 180.0 / np.pi) # Longitude of Ascending Node
-            pm.Deterministic("omega_deg", ((omega + np.pi) * 180.0 / np.pi) % 360.0) # Argument of periastron
-            pm.Deterministic("Omega_deg", ((Omega + np.pi) * 180.0 / np.pi) % 360.0) # Longitude of Ascending Node
-            tperi = pm.Deterministic("tperi", period_years * phase / (2.0 * np.pi))  # yr, J2017.5
-            
-            # Thiele-Innes constants in mas, tracked for comparison with
-            # catalogue-style (A, B, F, G) solutions. They are invariant under
-            # the joint (omega, Omega) + 180 deg flip described in the module
-            # docstring, so they are well defined even where those two angles
-            # are not.
-            cw, sw = tt.cos(omega), tt.sin(omega)
-            cO, sO = tt.cos(Omega), tt.sin(Omega)
-            A = pm.Deterministic("A_TI", a0_mas * (cw * cO - sw * sO * cosi))
-            B = pm.Deterministic("B_TI", a0_mas * (cw * sO + sw * cO * cosi))
-            F = pm.Deterministic("F_TI", -a0_mas * (sw * cO + cw * sO * cosi))
-            G = pm.Deterministic("G_TI", -a0_mas * (sw * sO - cw * cO * cosi))    
-        
-            # Define the orbit. a = -a0_mas: exoplanet places the companion at
-            # minus the semi-major axis. Working in mas means no stellar mass or distance enters
-            # -- AL astrometry constrains only the angular orbit.
-            # Define the orbit
-            orbit = xo.orbits.KeplerianOrbit(period=period_years, a=-a0_mas,
-                                             t_periastron=tperi, 
-                                             incl=incl, Omega=Omega,
-                                             ecc=ecc, omega=omega, )
-                                             # m_star=mstar, r_star=rstar,
-                                             # m_planet=mp)
-
-            # exoplanet's reference (conjunction) time, converted to BJD. Not
-            # used anywhere downstream or included in the summary.
-            t0 = pm.Deterministic("t0", orbit.t0*365.25 + JD_REF_DR4)
-        
-            x_orb, y_orb, _ = orbit.get_planet_position(AstroDataset['dt'].values)
-            # x = North (Dec offset)
-            # y = East (RA offset)
-        
-            # Project onto the scan direction, matching SingleStarAstrometry:
-            # East (y) with sin(Theta), North (x) with cos(Theta).
-            w_orb = pm.Deterministic("w_orb", y_orb * tt.sin(Theta) + x_orb * tt.cos(Theta))
-            w_BSModel = pm.Deterministic("w_BSModel", w_SSModel+w_orb)
-            Residuals = AstroDataset['w'].values - w_BSModel
-
-            #### Things needed for plotting (binary) ####
-            RA_model_BS = pm.Deterministic("RA_model_BS", RA_model_SS + y_orb)
-            Dec_model_BS = pm.Deterministic("Dec_model_BS", Dec_model_SS + x_orb)
-            RA_data_BS = pm.Deterministic("RA_data_BS", RA_model_BS + Residuals * tt.sin(Theta))
-            Dec_data_BS = pm.Deterministic("Dec_data_BS", Dec_model_BS + Residuals * tt.cos(Theta))
-
-            # One full orbit sampled uniformly in time from tperi, for drawing
-            # the relative orbit on the sky plot.
-            PhaseGrid = np.linspace(0.0, 2.0 * np.pi, 300)
-            t_orbit_grid = tperi + PhaseGrid * period_years / (2.0 * np.pi)
-            x_orb_grid, y_orb_grid, _ = orbit.get_planet_position(t_orbit_grid)
-            RA_orbit_grid = pm.Deterministic("RA_orbit_grid", y_orb_grid)
-            Dec_orbit_grid = pm.Deterministic("Dec_orbit_grid", x_orb_grid)
-
-
-            ############################################
-            ############################################
-            # Joint RV fit: shares (Period, tperi, ecc, omega) with the
-            # astrometric orbit above. get_true_anomaly only depends on
-            # those four (not on 'a'), so it's safe to reuse `orbit` here
-            # even though its 'a' was set to -a0 for the astrometric fit
-            # -- only its angular elements are used here.
-            if FitRV:
-                
-                if DeriveKfromA0:
-                    # Self-consistent amplitude: K is not free but follows from
-                    # the astrometric orbit,
-                    #     K = 2 pi a0 sin(i) / (P sqrt(1 - e^2)).
-                    # This assumes the photocentre traces the primary's orbit
-                    # (a0 = a1, beta = 0). Run with DeriveKfromA0 = False
-                    # first to confirm the two amplitudes agree before
-                    # imposing it.
-                    K_RV = pm.Deterministic("K_RV",
-                        2.0 * np.pi * a0_au * tt.sin(incl)
-                        / (period_years * tt.sqrt(1.0 - ecc ** 2))
-                        * AuPerYearInMetresPerSecond)
-                else:
-                    # K_RV is its own free parameter, not derived from a0.
-                    logK_RV = pm.Uniform("logK_RV", lower=np.log(1e-2), upper=np.log(1e6),
-                        testval=np.log(500.0))  # m/s
-                    K_RV = pm.Deterministic("K_RV", tt.exp(logK_RV))
-
-                K0 = pm.Deterministic("K0", tt.reshape(K_RV, (1,)))                
-                
-                # Shared systemic RV trend: linear + quadratic in years,
-                # relative to X_RVs_Ref (mean RV time, in BJD)
-                # m/s/year & m/s/year2
-
-                if LinRVTrend: RVTrend = pm.Normal("RVTrend", mu=0.0, sd=100.0, shape=1, testval=0.0)             
-                else: RVTrend = pm.Normal("RVTrend", mu=0.0, sd=100.0, shape=2, testval=np.array([0.0, 0.0])) 
-                
-                # Per instrument parameters
-                # One systemic offset and one jitter per instrument. Each
-                # offset prior is centred on that instrument's median RV;
-                # the jitter is HalfNormal with a 50 m/s scale.
-                RVOffset = pm.Normal(
-                    "RVOffset",
-                    mu=np.array([np.median(Y_RVs[InstID == i]) for i in range(len(RVInstruments))]),
-                    sigma=2500.,
-                    shape=len(RVInstruments),
-                )
-                RVJitter = pm.HalfNormal("RVJitter", sigma=50, shape=len(RVInstruments))
-                # logRVJitter = pm.Uniform("logRVJitter", -3, 3,shape=len(RVInstruments))
-                # RVJitter = pm.Deterministic("RVJitter", tt.exp(logRVJitter))
-                
-                # Compute the RV offset and jitter for each data point depending on its instrument
-                # Scatter each instrument's offset and total variance onto the
-                # measurements via InstID. RVDiag is a variance -- formal error
-                # squared plus that instrument's jitter squared.
-                RVMean = tt.zeros(len(X_RVs))
-                RVDiag = tt.zeros(len(X_RVs))
-                for i in range(len(RVInstruments)):
-                    RVMean += RVOffset[i] * (InstID == i)
-                    RVDiag += (Yerr_RVs ** 2 + RVJitter[i] ** 2) * (InstID == i)
-                pm.Deterministic("RVMean", RVMean)
-                pm.Deterministic("RVDiag", RVDiag)
-                OffsetSubtracted = Y_RVs - RVMean
-
-                t_ref = (X_RVs_Ref- JD_REF_DR4)/365.25
-                
-                # And a function for computing the full RV model
-                def get_rv_model(t, name=''):
-                    ''' time t is expected in the same units as that passed for the orbit '''
-                    
-                    # Sign convention -- read before interpreting omega/Omega.
-                    # With a = -a0_mas, exoplanet sets a_planet = +a0 and
-                    # a_star = 0, so get_planet_position returns the photocentre
-                    # and get_radial_velocity(K) = +K[cos(f+w) + e cos w] is the
-                    # velocity of that same body. The minus sign below therefore
-                    # puts the sampled (omega, Omega) 180 deg from the
-                    # photocentre's -- not at the companion's elements, which
-                    # would be (omega + 180 deg, Omega), but at the mirror
-                    # solution that traces the same path on the sky with the
-                    # line-of-sight motion reversed. That is deliberate: it is
-                    # the parameterisation the MAP converges from reliably, and
-                    # the joint flip leaves the Thiele-Innes constants and every
-                    # other parameter exactly unchanged. omega_deg and Omega_deg
-                    # add the 180 deg back, so the reported angles are the
-                    # photocentre's.
-                    vrad = - orbit.get_radial_velocity(t, K=K_RV)
-                    pm.Deterministic("vrad" + name, vrad)
-
-                    if LinRVTrend: bkg = pm.Deterministic("bkg" + name, RVTrend[0]*(t-t_ref))
-                    else: bkg = pm.Deterministic("bkg" + name, RVTrend[0]*(t-t_ref)  + RVTrend[1]*((t-t_ref)**2))
-                    
-                    return pm.Deterministic("rv_model" + name, vrad + bkg)
-                
-                # Define the RVs at the observed times
-                rv_model = get_rv_model((X_RVs - JD_REF_DR4)/365.25)
-                
-                # Also define the model on a fine grid as computed above (for plotting)
-                rv_model_pred = get_rv_model((t_rv - JD_REF_DR4)/365.25, name="_pred")
-                
-                # RV likelihood on the offset-subtracted velocities, with each
-                # point's width including its instrument's jitter.
-                rv_loglike = pm.Normal("rv_obs", mu=rv_model, sd=tt.sqrt(RVDiag), observed=OffsetSubtracted)
-            
-            ############################################
-            ############################################
-
-        
-        # Inside the FitBinary block this test is always False, so only the
-        # binary-star likelihood branch ever runs.
-        if not FitBinary:
-            SSAstrometryLogLike = pm.Normal("SSAstrometryObs", 
-                mu=0, 
-                sd=tt.sqrt(tt.exp(logAstroJitter)**2 + AstroDataset['w_err'].values**2),
-                observed=Residuals)
+        # Seeded priors. logPeriod is Normal in log-years with sd 0.7
+        # (roughly a factor of 2 in P); loga0 is Normal in log-mas with
+        # sd 2.0, i.e. essentially only a starting point.
         else:
-            BSAstrometryLogLike = pm.Normal("BSAstrometryObs", 
-                mu=0, 
-                sd=tt.sqrt(tt.exp(logAstroJitter)**2 + AstroDataset['w_err'].values**2),
-                observed=Residuals)
+            logPeriod = pm.Normal('logPeriod', mu=np.log(InitBinaryOrbitPriors['P_days']/365.25), sd=0.7, 
+                                  testval=np.log(InitBinaryOrbitPriors['P_days']/365.25)) # years
+            loga0 = pm.Normal("loga0", mu=np.log(InitBinaryOrbitPriors["a0"]), sd=2.0,
+                          testval=np.log(InitBinaryOrbitPriors["a0"]))
+            cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=InitBinaryOrbitPriors['cosi']) 
+            # ecs = sqrt(e) * (cos omega, sin omega). A circular grid
+            # solution is nudged to sqrt(e) = 0.05 so the sampler does not
+            # start at the disk centre, where omega is undefined.
+            se = np.sqrt(InitBinaryOrbitPriors["e"]) if InitBinaryOrbitPriors["e"] > 0 else 0.05
+            ecs = pmx.UnitDisk("ecs", testval=np.array(
+                [se * np.cos(InitBinaryOrbitPriors["omega"]), se * np.sin(InitBinaryOrbitPriors["omega"])]))
+            Omega = pmx.Angle("Omega", testval=InitBinaryOrbitPriors["Omega"])
+            phase = pmx.Angle("phase", testval=InitBinaryOrbitPriors["phase"])
+    
+        
+        # Derived Campbell elements. ecc = |ecs|^2 and
+        # omega = atan2(ecs_y, ecs_x); sampling in the unit disk avoids the
+        # e-omega degeneracy at low e. tperi is in years since J2017.5, on
+        # the same axis as dt.
+        period_years = pm.Deterministic('period_years', tt.exp(logPeriod))
+        period = pm.Deterministic('period', period_years * 365.25)
+        a0_mas = pm.Deterministic("a0_mas", tt.exp(loga0))     # mas  
+        a0_au = pm.Deterministic("a0_au", a0_mas / Parallax)   # AU
+        
+        incl = pm.Deterministic('incl', tt.arccos(cosi))
+        pm.Deterministic("incl_deg", incl * 180.0 / np.pi)
+    
+        ecc = pm.Deterministic("ecc", tt.sum(ecs ** 2))
+        omega = pm.Deterministic("omega", tt.arctan2(ecs[1], ecs[0]))
+        # pm.Deterministic("omega_deg", omega * 180.0 / np.pi) # Argument of periastron
+        # pm.Deterministic("Omega_deg", Omega * 180.0 / np.pi) # Longitude of Ascending Node
+        pm.Deterministic("omega_deg", ((omega + np.pi) * 180.0 / np.pi) % 360.0) # Argument of periastron
+        pm.Deterministic("Omega_deg", ((Omega + np.pi) * 180.0 / np.pi) % 360.0) # Longitude of Ascending Node
+        tperi = pm.Deterministic("tperi", period_years * phase / (2.0 * np.pi))  # yr, J2017.5
+        
+        # Thiele-Innes constants in mas, tracked for comparison with
+        # catalogue-style (A, B, F, G) solutions. They are invariant under
+        # the joint (omega, Omega) + 180 deg flip described in the module
+        # docstring, so they are well defined even where those two angles
+        # are not.
+        cw, sw = tt.cos(omega), tt.sin(omega)
+        cO, sO = tt.cos(Omega), tt.sin(Omega)
+        A = pm.Deterministic("A_TI", a0_mas * (cw * cO - sw * sO * cosi))
+        B = pm.Deterministic("B_TI", a0_mas * (cw * sO + sw * cO * cosi))
+        F = pm.Deterministic("F_TI", -a0_mas * (sw * cO + cw * sO * cosi))
+        G = pm.Deterministic("G_TI", -a0_mas * (sw * sO - cw * cO * cosi))    
+    
+        # Define the orbit. a = -a0_mas: exoplanet places the companion at
+        # minus the semi-major axis. Working in mas means no stellar mass or distance enters
+        # -- AL astrometry constrains only the angular orbit.
+        # Define the orbit
+        orbit = xo.orbits.KeplerianOrbit(period=period_years, a=-a0_mas,
+                                         t_periastron=tperi, 
+                                         incl=incl, Omega=Omega,
+                                         ecc=ecc, omega=omega, )
+                                         # m_star=mstar, r_star=rstar,
+                                         # m_planet=mp)
+
+        # exoplanet's reference (conjunction) time, converted to BJD. Not
+        # used anywhere downstream or included in the summary.
+        t0 = pm.Deterministic("t0", orbit.t0*365.25 + JD_REF_DR4)
+    
+        x_orb, y_orb, _ = orbit.get_planet_position(AstroDataset['dt'].values)
+        # x = North (Dec offset)
+        # y = East (RA offset)
+    
+        # Project onto the scan direction, matching SingleStarAstrometry:
+        # East (y) with sin(Theta), North (x) with cos(Theta).
+        w_orb = pm.Deterministic("w_orb", y_orb * tt.sin(Theta) + x_orb * tt.cos(Theta))
+        w_BSModel = pm.Deterministic("w_BSModel", w_SSModel+w_orb)
+        Residuals = AstroDataset['w'].values - w_BSModel
+
+        #### Things needed for plotting (binary) ####
+        RA_model_BS = pm.Deterministic("RA_model_BS", RA_model_SS + y_orb)
+        Dec_model_BS = pm.Deterministic("Dec_model_BS", Dec_model_SS + x_orb)
+        RA_data_BS = pm.Deterministic("RA_data_BS", RA_model_BS + Residuals * tt.sin(Theta))
+        Dec_data_BS = pm.Deterministic("Dec_data_BS", Dec_model_BS + Residuals * tt.cos(Theta))
+
+        # One full orbit sampled uniformly in time from tperi, for drawing
+        # the relative orbit on the sky plot.
+        PhaseGrid = np.linspace(0.0, 2.0 * np.pi, 300)
+        t_orbit_grid = tperi + PhaseGrid * period_years / (2.0 * np.pi)
+        x_orb_grid, y_orb_grid, _ = orbit.get_planet_position(t_orbit_grid)
+        RA_orbit_grid = pm.Deterministic("RA_orbit_grid", y_orb_grid)
+        Dec_orbit_grid = pm.Deterministic("Dec_orbit_grid", x_orb_grid)
+
+
+        ############################################
+        ############################################
+        # Joint RV fit: shares (Period, tperi, ecc, omega) with the
+        # astrometric orbit above. get_true_anomaly only depends on
+        # those four (not on 'a'), so it's safe to reuse `orbit` here
+        # even though its 'a' was set to -a0 for the astrometric fit
+        # -- only its angular elements are used here.
+        if FitRV:
             
+            if DeriveKfromA0:
+                # Self-consistent amplitude: K is not free but follows from
+                # the astrometric orbit,
+                #     K = 2 pi a0 sin(i) / (P sqrt(1 - e^2)).
+                # This assumes the photocentre traces the primary's orbit
+                # (a0 = a1, beta = 0). Run with DeriveKfromA0 = False
+                # first to confirm the two amplitudes agree before
+                # imposing it.
+                K_RV = pm.Deterministic("K_RV",
+                    2.0 * np.pi * a0_au * tt.sin(incl)
+                    / (period_years * tt.sqrt(1.0 - ecc ** 2))
+                    * AuPerYearInMetresPerSecond)
+            else:
+                # K_RV is its own free parameter, not derived from a0.
+                logK_RV = pm.Uniform("logK_RV", lower=np.log(1e-2), upper=np.log(1e6),
+                    testval=np.log(500.0))  # m/s
+                K_RV = pm.Deterministic("K_RV", tt.exp(logK_RV))
+
+            K0 = pm.Deterministic("K0", tt.reshape(K_RV, (1,)))                
+            
+            # Shared systemic RV trend: linear + quadratic in years,
+            # relative to X_RVs_Ref (mean RV time, in BJD)
+            # m/s/year & m/s/year2
+
+            if LinRVTrend: RVTrend = pm.Normal("RVTrend", mu=0.0, sd=100.0, shape=1, testval=0.0)             
+            else: RVTrend = pm.Normal("RVTrend", mu=0.0, sd=100.0, shape=2, testval=np.array([0.0, 0.0])) 
+            
+            # Per instrument parameters
+            # One systemic offset and one jitter per instrument. Each
+            # offset prior is centred on that instrument's median RV;
+            # the jitter is HalfNormal with a 50 m/s scale.
+            RVOffset = pm.Normal(
+                "RVOffset",
+                mu=np.array([np.median(Y_RVs[InstID == i]) for i in range(len(RVInstruments))]),
+                sigma=2500.,
+                shape=len(RVInstruments),
+            )
+            RVJitter = pm.HalfNormal("RVJitter", sigma=50, shape=len(RVInstruments))
+            # logRVJitter = pm.Uniform("logRVJitter", -3, 3,shape=len(RVInstruments))
+            # RVJitter = pm.Deterministic("RVJitter", tt.exp(logRVJitter))
+            
+            # Compute the RV offset and jitter for each data point depending on its instrument
+            # Scatter each instrument's offset and total variance onto the
+            # measurements via InstID. RVDiag is a variance -- formal error
+            # squared plus that instrument's jitter squared.
+            RVMean = tt.zeros(len(X_RVs))
+            RVDiag = tt.zeros(len(X_RVs))
+            for i in range(len(RVInstruments)):
+                RVMean += RVOffset[i] * (InstID == i)
+                RVDiag += (Yerr_RVs ** 2 + RVJitter[i] ** 2) * (InstID == i)
+            pm.Deterministic("RVMean", RVMean)
+            pm.Deterministic("RVDiag", RVDiag)
+            OffsetSubtracted = Y_RVs - RVMean
+
+            t_ref = (X_RVs_Ref- JD_REF_DR4)/365.25
+            
+            # And a function for computing the full RV model
+            def get_rv_model(t, name=''):
+                ''' time t is expected in the same units as that passed for the orbit '''
+                
+                # Sign convention -- read before interpreting omega/Omega.
+                # With a = -a0_mas, exoplanet sets a_planet = +a0 and
+                # a_star = 0, so get_planet_position returns the photocentre
+                # and get_radial_velocity(K) = +K[cos(f+w) + e cos w] is the
+                # velocity of that same body. The minus sign below therefore
+                # puts the sampled (omega, Omega) 180 deg from the
+                # photocentre's -- not at the companion's elements, which
+                # would be (omega + 180 deg, Omega), but at the mirror
+                # solution that traces the same path on the sky with the
+                # line-of-sight motion reversed. That is deliberate: it is
+                # the parameterisation the MAP converges from reliably, and
+                # the joint flip leaves the Thiele-Innes constants and every
+                # other parameter exactly unchanged. omega_deg and Omega_deg
+                # add the 180 deg back, so the reported angles are the
+                # photocentre's.
+                vrad = - orbit.get_radial_velocity(t, K=K_RV)
+                pm.Deterministic("vrad" + name, vrad)
+
+                if LinRVTrend: bkg = pm.Deterministic("bkg" + name, RVTrend[0]*(t-t_ref))
+                else: bkg = pm.Deterministic("bkg" + name, RVTrend[0]*(t-t_ref)  + RVTrend[1]*((t-t_ref)**2))
+                
+                return pm.Deterministic("rv_model" + name, vrad + bkg)
+            
+            # Define the RVs at the observed times
+            rv_model = get_rv_model((X_RVs - JD_REF_DR4)/365.25)
+            
+            # Also define the model on a fine grid as computed above (for plotting)
+            rv_model_pred = get_rv_model((t_rv - JD_REF_DR4)/365.25, name="_pred")
+            
+            # RV likelihood on the offset-subtracted velocities, with each
+            # point's width including its instrument's jitter.
+            rv_loglike = pm.Normal("rv_obs", mu=rv_model, sd=tt.sqrt(RVDiag), observed=OffsetSubtracted)
+        
+        ############################################
+        ############################################
+
+    
+        BSAstrometryLogLike = pm.Normal("BSAstrometryObs",
+            mu=0,
+            sd=tt.sqrt(tt.exp(logAstroJitter)**2 + AstroDataset['w_err'].values**2),
+            observed=Residuals)
+
         # Double check that everything looks good - we shouldn't see any NaNs!
         print(model.check_test_point())
         # Two-stage MAP: move only the astrometric parameters with the orbit
