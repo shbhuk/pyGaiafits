@@ -1,0 +1,57 @@
+[Stellar]
+
+# Stellar Mass (Sol Mass)
+st_mass = 0.64
+st_masserr1 = 0.02
+
+###########################################################################
+[Astrometry]
+# Gaia DR4 epoch astrometry: the archive's .fits or a Bhumi .h5.
+# Files are assumed to be in the Data/StarName folder (an absolute path also works).
+# For the DR4 pre-release VOTable (.xml) also give source_id.
+astrometry_filepath = EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits
+#source_id = 1457486023639239296
+
+###########################################################################
+[RV]
+# Only read for --Analysis Binary+RV.
+# One csv for all instruments, columns: bjd, rv (m/s), e_rv (m/s), inst
+# (optional boolean column Use). Assumed to be in the Data/StarName folder.
+rv_filepath = Gaia4_RVs.csv
+
+# Systemic RV trend shared by all instruments.
+# 0 = none (only the per-instrument offsets), 1 = linear, 2 = linear + quadratic
+rvtrenddegree = 1
+
+###########################################################################
+[Planet]
+# Priors for the binary orbit. Only used with --GuessOrbit False.
+# Any parameter left out keeps the broad default prior.
+# For each parameter <x>:
+#   <x>_priortype = Normal or Uniform
+#   <x>_1 = mean (Normal) or lower bound (Uniform)
+#   <x>_2 = sd (Normal) or upper bound (Uniform)
+#   <x>_testval = None (starts at the mean, or the middle of the range) or a starting value
+#
+# Labels and units (NASA Exoplanet Archive where one exists):
+#   pl_orbper   Orbital period (day)
+#   pl_orba0    Photocentre semi-major axis (mas)            [not an archive label]
+#   pl_orbincl  Inclination (deg)
+#   pl_orbeccen Eccentricity
+#   pl_orblper  Argument of periastron, small omega (deg), same as omega_deg in the results
+#   pl_orblan   Longitude of ascending node, big Omega (deg), same as Omega_deg  [not an archive label]
+#   pl_orbtper  Time of periastron (BJD_TDB), or instead (not both)
+#   pl_orbphase Phase of periastron (deg): 360 x the fraction of a period
+#               from J2017.5 to periastron   [not an archive label]
+
+# Orbital Period (day)
+pl_orbper_priortype = Uniform
+pl_orbper_1 = 10
+pl_orbper_2 = 3000
+pl_orbper_testval = None
+
+# Eccentricity
+#pl_orbeccen_priortype = Normal
+#pl_orbeccen_1 = 0.2
+#pl_orbeccen_2 = 0.1
+#pl_orbeccen_testval = None

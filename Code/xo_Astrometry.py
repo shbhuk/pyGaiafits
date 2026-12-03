@@ -48,11 +48,6 @@ Epochs
     that axis. RV times are BJD and are mapped onto it on the fly with
     ``(t - JD_REF_DR4) / 365.25``.
 
-Time scale
-    Gaia epoch times are TCB. They differ from the TDB scale RVs are usually
-    quoted in by ~24 s with a slowly growing offset. No TCB-to-TDB
-    conversion is applied.
-
 Units
     Parallax, position offsets, a0 and the Thiele-Innes constants in mas;
     proper motions in mas/yr; the period in years internally (``period`` is
@@ -90,36 +85,70 @@ Angle degeneracy
 
 Command-line usage
 ------------------
-    python xo_Astrometry.py --SOURCE_ID 1457486023639239296 \\
-                            --RunName SingleStarFit \\
-                            --StarName Gaia4 --Analysis Single
+    python xo_Astrometry.py --StarName Gaia4 --RunName SingleStarFit --Analysis Single
 
-    python xo_Astrometry.py --SOURCE_ID 1457486023639239296 \\
-                            --RunName BinaryStarFit    \\
-                            --StarName Gaia4 --Analysis Binary
+    python xo_Astrometry.py --StarName Gaia4 --RunName BinaryStarFit --Analysis Binary \\
+                            --GuessOrbit False
 
-    python xo_Astrometry.py --SOURCE_ID 1457486023639239296 \\
-                            --RunName BinaryStarAstroRVFit    \\    
-                            --StarName Gaia4 --Analysis Binary+RV \\
-                            --rv-csv /path/to/rvs.csv
+    python xo_Astrometry.py --StarName Gaia4 --RunName BinaryStarAstroRVFit --Analysis Binary+RV \\
+                            --DeriveKfromA0 False
 
 Any argument left out falls back to the defaults set near the top of the
-script.
+script. The data files are named in the star's config file, not on the
+command line.
 
 Inputs
 ------
-``<DataParentDirectory>/GAIA_DR4_PRERELEASE_EPOCH_ASTROMETRY_RAW.xml``
-    The epoch-astrometry VOTable. ``DataParentDirectory`` is set in the
-    local ``Config`` module.
-``--rv-csv``
-    Required for ``Binary+RV``. One csv holding every instrument, with
-    columns ``bjd``, ``rv`` [m/s], ``e_rv`` [m/s] and ``inst`` (instrument
-    label), one row per measurement. An optional boolean ``Use`` column is
-    honoured by ``xo_utils.FilterRVData``.
+``<DataParentDirectory>/<StarName>/<StarName>_config.txt``
+    Required; the run stops without it. ``DataParentDirectory`` is set in
+    the local ``Config`` module. Read with configparser, as in pyexofits:
+
+        [Stellar]
+        # Stellar Mass (Sol Mass)
+        st_mass = 0.64
+        st_masserr1 = 0.02
+
+        [Astrometry]
+        # Gaia DR4 epoch astrometry: the archive's .fits or a Bhumi .h5,
+        # assumed to be in Data/<StarName>/ unless given as an absolute path.
+        # For the DR4 pre-release VOTable (.xml) also give source_id.
+        astrometry_filepath = EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits
+
+        [RV]
+        # Only read for --Analysis Binary+RV. One csv for all instruments,
+        # columns bjd, rv [m/s], e_rv [m/s], inst (optional boolean Use),
+        # assumed to be in Data/<StarName>/ unless given as an absolute path.
+        rv_filepath = Gaia4_RVs.csv
+        # Systemic RV trend shared by all instruments: 0 = none (only the
+        # per-instrument offsets), 1 = linear, 2 = linear + quadratic
+        rvtrenddegree = 1
+
+        [Planet]
+        # Optional, only used with --GuessOrbit False. For each parameter
+        # <x>: <x>_priortype = Normal or Uniform; <x>_1, <x>_2 = mean and sd
+        # (Normal) or lower and upper bound (Uniform); <x>_testval = None
+        # (the mean, or the middle of the range) or a starting value.
+        # Parameters left out keep the broad default priors.
+        #   pl_orbper   period (days)
+        #   pl_orba0    photocentre semi-major axis (mas)      [not an archive label]
+        #   pl_orbincl  inclination (deg)
+        #   pl_orbeccen eccentricity
+        #   pl_orblper  argument of periastron, small omega, = omega_deg (deg)
+        #   pl_orblan   longitude of ascending node, big Omega, = Omega_deg (deg)  [not an archive label]
+        #   pl_orbtper  time of periastron (BJD_TDB), or instead
+        #   pl_orbphase phase of periastron (deg): 360 x the fraction of a period
+        #               from J2017.5 to periastron   [not an archive label]
+        pl_orbper_priortype = Uniform
+        pl_orbper_1 = 10
+        pl_orbper_2 = 3000
+        pl_orbper_testval = None
 
 Outputs
 -------
 Written to ``<DataParentDirectory>/<StarName>/<RunName>/``, 
+
+    ``<StarName>_config_<RunName>.txt``  copy of the config file used
+    ``xo_Astrometry_<RunName>.py``       copy of this script as run
 
     ``Plots_<RunName>.pdf``        orbit-grid initialization, MAP and MCMC
                                    along-scan and sky plots, the posterior
@@ -165,6 +194,8 @@ import corner
 
 import datetime
 import argparse
+import configparser
+import shutil
 
 import astropy.units as u
 AuPerYearInMetresPerSecond = (1.0 * u.au / u.yr).to_value(u.m / u.s)
@@ -236,20 +267,16 @@ def SingleStarAstrometry(Data, dt, dRA, dDec, PMRA, PMDec, Parallax):
 
     return w
 
-# Input VOTable of raw epoch astrometry, anchored on DataParentDirectory
-# from Config. For Gaia DR4, would replace this and the loading function with DR4 format.
-XML_Path = os.path.join(DataParentDirectory, "GAIA_DR4_PRERELEASE_EPOCH_ASTROMETRY_RAW.xml")
 
 
 
 # ----------------------------------------------------------------------
-# Defaults. SOURCE_ID, RunName, StarName, FitBinary and FitRV are overridden by the
-# command-line arguments below whenever those are given (FitBinary and
-# FitRV through --Analysis). The rest are only changed by editing here:
+# Defaults. StarName, RunName, FitBinary, FitRV, GuessOrbit and
+# DeriveKfromA0 are overridden by the command-line arguments below whenever
+# those are given (FitBinary and FitRV through --Analysis). The data files,
+# the stellar mass and the RV trend degree come from the star's config file.
 #   GuessOrbit : seed the orbit from scan_orbit_init's Thiele-Innes grid
 #                search instead of broad uninformative priors.
-#   LinRVTrend : True fits a linear systemic RV trend, False (default)
-#                linear + quadratic. Only used when FitRV is on.
 #   Nchains    : parallel NUTS chains, also the number of cores used.
 #   DeriveKfromA0 : True derives the RV semi-amplitude from the astrometric
 #                photocentre amplitude, so one orbit fits both datasets.
@@ -260,58 +287,36 @@ XML_Path = os.path.join(DataParentDirectory, "GAIA_DR4_PRERELEASE_EPOCH_ASTROMET
 # The first StarName assignment is immediately overwritten by the second.
 # ----------------------------------------------------------------------
 
-SOURCE_ID = 1457486023639239296 # Gaia-4
-StarName = SOURCE_ID
 StarName = 'Gaia4'
 RunName = 'TestBinaryFit'
 FitBinary = True
 FitRV = False
 
-# Gaia DR4 epoch astrometry file for the star: the archive's .fits or a
-# Bhumi .h5. Set to None to read the DR4 pre-release VOTable (XML_Path)
-# instead. --astro-file overrides this.
-AstroFile = os.path.join(DataParentDirectory, "Gaia4",
-                         "EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits")
-
 GuessOrbit = True
-LinRVTrend = False    
 DeriveKfromA0 = True
 Nchains = 3
 
 
 
 # ----------------------------------------------------------------------
-# Command-line interface. Every argument is optional; --rv-csv becomes
-# required once --Analysis Binary+RV is chosen. Note the exit message
-# below still spells the instrument column 'Inst', while the help text
-# and the check in the RV reader use 'inst'.
+# Command-line interface. Every argument is optional and overrides the
+# default above. GuessOrbit and DeriveKfromA0 take True or False.
 # ----------------------------------------------------------------------
 parser = argparse.ArgumentParser(description="Run Astrometric Fit")
-
-# Add arguments to the parser
 parser.add_argument("--StarName", required=False, type=str, default=None, help="StarName")
 parser.add_argument("--RunName", required=False, type=str, default=None, help="RunName")
-parser.add_argument("--SOURCE_ID", required=False, type=int, default=None, help="SOURCE_ID")
 parser.add_argument("--Analysis", choices=["Single", "Binary", "Binary+RV"], default=None)
-parser.add_argument("--rv-csv", required=False, type=str, default=None,
-	help="Path to a combined RV csv (columns: bjd, rv, e_rv, inst) required for --Analysis Binary+RV")
-parser.add_argument("--astro-file", required=False, type=str, default=None,
-	help="Gaia DR4 epoch astrometry file (archive .fits or Bhumi .h5); overrides AstroFile set near the top")
-
+parser.add_argument("--GuessOrbit", choices=["True", "False"], default=None,
+	help="Seed the orbit from the Thiele-Innes grid search (True) or use broad priors (False)")
+parser.add_argument("--DeriveKfromA0", choices=["True", "False"], default=None,
+	help="Derive the RV semi-amplitude from a0 (True) or sample it independently (False)")
 args = vars(parser.parse_args())
-
-if args['astro_file'] is not None:
-	AstroFile = args['astro_file']
 
 if args['StarName'] is not None:
 	StarName = args['StarName']
 
 if args['RunName'] is not None:
     RunName = args['RunName']
-
-if args['SOURCE_ID'] is not None:
-	SOURCE_ID = args['SOURCE_ID']
-	print("Using argparse SOURCE_ID = "+ str(SOURCE_ID))
 
 if args['Analysis'] is not None:
     if args['Analysis'] == 'Single': 
@@ -324,8 +329,11 @@ if args['Analysis'] is not None:
         FitBinary = True        
         FitRV = True
 
-if FitRV and args['rv_csv'] is None:
-	sys.exit("--Analysis Binary+RV requires --rv-csv (columns: bjd, rv, e_rv, Inst)")
+if args['GuessOrbit'] is not None:
+	GuessOrbit = args['GuessOrbit'] == 'True'
+
+if args['DeriveKfromA0'] is not None:
+	DeriveKfromA0 = args['DeriveKfromA0'] == 'True'
 
 
 ########################################
@@ -347,23 +355,84 @@ print("RunName = ", RunName)
 DataDirectory = os.path.join(DataParentDirectory, StarName)
 ResultDirectory = os.path.join(DataDirectory, RunName)
 
+# Star config file, as in pyexofits. Checked before the result directory is
+# made, so a missing config leaves nothing behind.
+ConfigFilePath = os.path.join(DataDirectory, StarName+'_config.txt')
+if not os.path.isfile(ConfigFilePath):
+	sys.exit("No config file: " + ConfigFilePath)
+
 if os.path.exists(ResultDirectory):
 	print(ResultDirectory + " already exists")
 else:
 	os.mkdir(ResultDirectory)
 
+shutil.copy(ConfigFilePath, os.path.join(ResultDirectory, '{}_config_{}.txt'.format(StarName, RunName)))
+shutil.copy(os.path.join(pwd, 'xo_Astrometry.py'), os.path.join(ResultDirectory, 'xo_Astrometry_{}.py'.format(RunName)))
+
+TargetConfig = configparser.ConfigParser()
+TargetConfig.read(ConfigFilePath)
+
+####################################################################
+M_star = float(TargetConfig['Stellar']['st_mass']), float(TargetConfig['Stellar']['st_masserr1'])
+
+# Data files are assumed to be in Data/<StarName>/; os.path.join keeps an
+# absolute path as it is
+AstrometryFilePath = os.path.join(DataDirectory, TargetConfig['Astrometry']['astrometry_filepath'])
+if FitRV:
+	RVFilePath = os.path.join(DataDirectory, TargetConfig['RV']['rv_filepath'])
+	# Systemic RV trend: 0 = none (only the per-instrument offsets), 1 = linear, 2 = linear + quadratic
+	RVTrendDegree = int(TargetConfig['RV']['rvtrenddegree'])
+	if RVTrendDegree not in (0, 1, 2):
+		sys.exit("rvtrenddegree must be 0, 1 or 2, not {}".format(RVTrendDegree))
+
+
+def ConfigPrior(Label, Lower=None, Upper=None):
+    """
+    Prior for one binary parameter from the [Planet] section of the config,
+    to be called inside a pm.Model. For a parameter <x> the section holds
+
+        <x>_priortype = Normal or Uniform
+        <x>_1 = mean (Normal) or lower bound (Uniform)
+        <x>_2 = sd (Normal) or upper bound (Uniform)
+        <x>_testval = None, or a starting value
+
+    With <x>_testval None (or absent) the start is the Normal mean or the
+    middle of the Uniform range. Lower and Upper bound a Normal prior to the
+    physical range (e.g. 0 to 1 for the eccentricity). Returns the PyMC3
+    variable, named <x>, or None when <x>_priortype is not in the config.
+
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 3
+    """
+    if not TargetConfig.has_option('Planet', Label + '_priortype'):
+        return None
+    PriorType = TargetConfig['Planet'][Label + '_priortype'].strip()
+    Value1 = float(TargetConfig['Planet'][Label + '_1'])
+    Value2 = float(TargetConfig['Planet'][Label + '_2'])
+    TestvalString = TargetConfig['Planet'].get(Label + '_testval', 'None').strip()
+
+    if PriorType == 'Normal':
+        Testval = Value1 if TestvalString == 'None' else float(TestvalString)
+        print("Prior {}: Normal(mu={}, sd={}), testval {}".format(Label, Value1, Value2, Testval))
+        if Lower is None and Upper is None:
+            return pm.Normal(Label, mu=Value1, sd=Value2, testval=Testval)
+        return pm.Bound(pm.Normal, lower=Lower, upper=Upper)(Label, mu=Value1, sd=Value2, testval=Testval)
+    elif PriorType == 'Uniform':
+        Testval = 0.5 * (Value1 + Value2) if TestvalString == 'None' else float(TestvalString)
+        print("Prior {}: Uniform({}, {}), testval {}".format(Label, Value1, Value2, Testval))
+        return pm.Uniform(Label, lower=Value1, upper=Value2, testval=Testval)
+    sys.exit("{}_priortype must be Normal or Uniform, not {}".format(Label, PriorType))
+
 ########################################
 ########################################
 
-print("The script is currently setup to load the DR4 pre-release astrometry but should be modified for DR4 upon release (exp. Dec 2026)")
-
-########################################
-########################################
-
-if AstroFile is not None:
-    AstroDataset = load_dr4_epoch_astrometry(AstroFile, only_used_by_agis=True)
+# The archive's DR4 .fits or a Bhumi .h5; a DR4 pre-release VOTable (.xml)
+# also needs the star's source_id in the [Astrometry] section
+if AstrometryFilePath.endswith('.xml'):
+    AstroDataset = load_dr4prerelease_epoch_astrometry(xml_path=AstrometryFilePath,
+                                                       source_id=int(TargetConfig['Astrometry']['source_id']),
+                                                       only_used_by_agis=True)
 else:
-    AstroDataset = load_dr4prerelease_epoch_astrometry(xml_path=XML_Path, source_id=SOURCE_ID, only_used_by_agis=True)
+    AstroDataset = load_dr4_epoch_astrometry(AstrometryFilePath, only_used_by_agis=True)
 # Sorting by dt is load-bearing, not cosmetic: PlotAstroAL pairs model
 # and data element-wise in its residual panel and is only correct for a
 # time-ordered table (see its docstring). reset_index() without drop=True
@@ -395,8 +464,8 @@ if FitBinary & GuessOrbit:
 
 if FitRV:
 
-    print("Reading in RVs from " + args['rv_csv'])
-    AllRVData = FilterRVData(args['rv_csv'])
+    print("Reading in RVs from " + RVFilePath)
+    AllRVData = FilterRVData(RVFilePath)
     if 'inst' not in AllRVData.columns:
         sys.exit("RV csv must have an 'inst' column identifying the instrument per row")
     
@@ -542,6 +611,11 @@ if FitBinary:
     print("Now to binary star fit" + (" + RV" if FitRV else ""))    
     with pm.Model() as model:
         
+        # Stellar mass (Msun) from the config, as in pyexofits. Not used by the
+        # model yet; it is there for the companion mass, to be added.
+        BoundedNormal = pm.Bound(pm.Normal, lower=0, upper=1.5)
+        m_star = BoundedNormal("m_star", mu=M_star[0], sd=M_star[1], testval=M_star[0])
+
         Parallax = pm.Uniform("Parallax", lower=1e-3, upper=1000, testval=map_soln['Parallax']) # mas
     
         # Stellar proper motion
@@ -576,15 +650,73 @@ if FitBinary:
         # Mp = pm.Deterministic('Mp', tt.exp(LogMp))
         
         # Binary Modelling 
+        # Unseeded priors. Each parameter given in the [Planet] section of the
+        # config (NASA Exoplanet Archive labels and units, see ConfigPrior)
+        # is sampled in those units; any parameter not given keeps the broad
+        # default prior. The model's own variables (logPeriod, loga0, cosi,
+        # ecs, Omega, phase) then follow from them.
         if not GuessOrbit:
-            logPeriod = pm.Uniform('logPeriod', lower=np.log(10/365.25), upper=np.log(1e4/365.25), testval=np.log(1e3/365.25)) # years
-            loga0 = pm.Uniform('loga0', lower=np.log(1e-5), upper=np.log(1000), testval=np.log(1e2)) # mas
-            cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=0) 
+            # Period (days)
+            OrbitalPeriodDays = ConfigPrior('pl_orbper', Lower=0)
+            if OrbitalPeriodDays is None:
+                logPeriod = pm.Uniform('logPeriod', lower=np.log(10/365.25), upper=np.log(1e4/365.25), testval=np.log(1e3/365.25)) # years
+            else:
+                logPeriod = pm.Deterministic('logPeriod', tt.log(OrbitalPeriodDays / 365.25))
 
-            # sqrt(e)*cos(omega), sqrt(e)*sin(omega)
-            ecs = pmx.UnitDisk("ecs", testval=np.array([0.5, 0.5]))
-            Omega = pmx.Angle("Omega", testval=60*np.pi/180)
-            phase = pmx.Angle("phase", testval=60*np.pi/180)
+            # Photocentre semi-major axis a0 (mas); not an archive label
+            PhotocentreSemiMajorAxisMas = ConfigPrior('pl_orba0', Lower=0)
+            if PhotocentreSemiMajorAxisMas is None:
+                loga0 = pm.Uniform('loga0', lower=np.log(1e-5), upper=np.log(1000), testval=np.log(1e2)) # mas
+            else:
+                loga0 = pm.Deterministic('loga0', tt.log(PhotocentreSemiMajorAxisMas))
+
+            # Inclination (deg)
+            InclinationDeg = ConfigPrior('pl_orbincl', Lower=0, Upper=180)
+            if InclinationDeg is None:
+                cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=0) 
+            else:
+                cosi = pm.Deterministic('cosi', tt.cos(InclinationDeg * np.pi / 180.0))
+
+            # Eccentricity and argument of periastron (small omega, deg). pl_orblper is the
+            # photocentre's omega, i.e. the reported omega_deg; the sampled
+            # omega is 180 deg from it (see the sign note at the RV model).
+            Eccentricity = ConfigPrior('pl_orbeccen', Lower=0, Upper=1)
+            ArgumentOfPeriastronDeg = ConfigPrior('pl_orblper')
+            if (Eccentricity is None) and (ArgumentOfPeriastronDeg is None):
+                # sqrt(e)*cos(omega), sqrt(e)*sin(omega)
+                ecs = pmx.UnitDisk("ecs", testval=np.array([0.5, 0.5]))
+            else:
+                # Defaults for the one not given match the unit disk: uniform e and omega
+                if Eccentricity is None:
+                    Eccentricity = pm.Uniform('pl_orbeccen', lower=0., upper=1., testval=0.5)
+                if ArgumentOfPeriastronDeg is None:
+                    SampledOmega = pmx.Angle("omega_sampled", testval=45*np.pi/180)
+                else:
+                    SampledOmega = ArgumentOfPeriastronDeg * np.pi / 180.0 - np.pi
+                ecs = pm.Deterministic("ecs", tt.sqrt(Eccentricity) * tt.stack([tt.cos(SampledOmega), tt.sin(SampledOmega)]))
+
+            # Longitude of the ascending node (big Omega, deg); not an archive label. As for
+            # omega, pl_orblan is the reported Omega_deg, 180 deg from the sampled Omega.
+            LongitudeOfAscendingNodeDeg = ConfigPrior('pl_orblan')
+            if LongitudeOfAscendingNodeDeg is None:
+                Omega = pmx.Angle("Omega", testval=60*np.pi/180)
+            else:
+                Omega = pm.Deterministic("Omega", LongitudeOfAscendingNodeDeg * np.pi / 180.0 - np.pi)
+
+            # Periastron timing: either the time of periastron (BJD_TDB) or the
+            # phase (deg), not both. tperi = period_years * phase / (2 pi), in
+            # years since J2017.5, so phase is 360 deg times the fraction of a
+            # period from J2017.5 to periastron.
+            TimeOfPeriastronBJD = ConfigPrior('pl_orbtper')
+            PhaseDeg = ConfigPrior('pl_orbphase')
+            if (TimeOfPeriastronBJD is not None) and (PhaseDeg is not None):
+                sys.exit("Give a prior on pl_orbtper or pl_orbphase, not both")
+            if TimeOfPeriastronBJD is not None:
+                phase = pm.Deterministic("phase", 2.0 * np.pi * ((TimeOfPeriastronBJD - JD_REF_DR4) / 365.25) / tt.exp(logPeriod))
+            elif PhaseDeg is not None:
+                phase = pm.Deterministic("phase", PhaseDeg * np.pi / 180.0)
+            else:
+                phase = pmx.Angle("phase", testval=60*np.pi/180)
         
         # Seeded priors. logPeriod is Normal in log-years with sd 0.7
         # (roughly a factor of 2 in P); loga0 is Normal in log-mas with
@@ -710,8 +842,9 @@ if FitBinary:
             # relative to X_RVs_Ref (mean RV time, in BJD)
             # m/s/year & m/s/year2
 
-            if LinRVTrend: RVTrend = pm.Normal("RVTrend", mu=0.0, sd=100.0, shape=1, testval=0.0)             
-            else: RVTrend = pm.Normal("RVTrend", mu=0.0, sd=100.0, shape=2, testval=np.array([0.0, 0.0])) 
+            # rvtrenddegree from the config: 0 = no trend term, 1 = linear, 2 = linear + quadratic
+            if RVTrendDegree == 1: RVTrend = pm.Normal("RVTrend", mu=0.0, sd=100.0, shape=1, testval=0.0)
+            elif RVTrendDegree == 2: RVTrend = pm.Normal("RVTrend", mu=0.0, sd=100.0, shape=2, testval=np.array([0.0, 0.0]))
             
             # Per instrument parameters
             # One systemic offset and one jitter per instrument. Each
@@ -764,7 +897,8 @@ if FitBinary:
                 vrad = - orbit.get_radial_velocity(t, K=K_RV)
                 pm.Deterministic("vrad" + name, vrad)
 
-                if LinRVTrend: bkg = pm.Deterministic("bkg" + name, RVTrend[0]*(t-t_ref))
+                if RVTrendDegree == 0: bkg = pm.Deterministic("bkg" + name, tt.zeros(len(t)))
+                elif RVTrendDegree == 1: bkg = pm.Deterministic("bkg" + name, RVTrend[0]*(t-t_ref))
                 else: bkg = pm.Deterministic("bkg" + name, RVTrend[0]*(t-t_ref)  + RVTrend[1]*((t-t_ref)**2))
                 
                 return pm.Deterministic("rv_model" + name, vrad + bkg)
@@ -935,7 +1069,7 @@ if FitBinary:
 
 if FitRV:
     var_names.append("K_RV")
-    var_names.append("RVTrend")
+    if RVTrendDegree > 0: var_names.append("RVTrend")
     var_names.append("RVOffset")
     var_names.append("RVJitter")    
     
