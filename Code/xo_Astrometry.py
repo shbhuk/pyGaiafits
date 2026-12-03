@@ -471,7 +471,7 @@ print("Starting with single star fit")
 
 with pm.Model() as model:
     
-    Parallax = pm.Uniform("Parallax", lower=1e-3, upper=100, testval=10.0)
+    Parallax = pm.Uniform("Parallax", lower=1e-3, upper=1000, testval=10.0)
 
     # Stellar proper motion
     PMRA = pm.Normal("PMRA", mu=0.0, sd=500.0) # ra*cos(dec), mas/yr
