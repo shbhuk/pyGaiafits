@@ -267,7 +267,7 @@ FitRV = False
 AstroFile = os.path.join(DataParentDirectory, "Gaia4",
                          "EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits")
 
-GuessOrbit = True
+GuessOrbit = False
 LinRVTrend = False    
 DeriveKfromA0 = True
 Nchains = 3

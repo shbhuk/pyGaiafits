@@ -64,6 +64,12 @@ import base64
 import re
 import struct
 
+import astropy.units as u
+from astropy.io import fits
+from astropy.table import Table
+from astropy.time import Time
+
+
 # ----------------------------------------------------------------------
 # DR4_REF_EPOCH_JYEAR : epoch the DR4 design matrix is referred to; the
 #                       'dt' column is measured from here.
@@ -350,13 +356,19 @@ def load_dr4_epoch_astrometry(path, only_used_by_agis=True):
     Gaia DR4 epoch astrometry for one star, from the archive's DataLink FITS
     file (EPOCH_ASTROMETRY_Gaia_DR4_<source_id>.fits) or a Bhumi HDF5 export
     (gaia_dr4_<source_id>.h5), returned with the same columns as
-    load_dr4prerelease_epoch_astrometry.
+    load_dr4prerelease_epoch_astrometry, plus bjd_tdb.
 
     Both files have one row per transit, with the per-CCD values as arrays
     (variable length in FITS, NaN-padded to 10 in HDF5). Times are
     obs_time_tcb + obs_time_bary_corr (ns since JD 2455197.5 TCB), i.e.
     barycentric, as in ESA's gaiasupdate; load_dr4prerelease_epoch_astrometry leaves out
     the bary_corr term (at most ~8 min).
+
+    The barycentric times are moved from the file's time scale (TIMESYS, TCB)
+    to TDB with astropy, so bjd_tdb, t_jyear and dt are all on BJD_TDB, the
+    same scale as the RVs. TDB runs ~19-21 s behind TCB over the DR4 period.
+
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 2
     """
     if path.endswith((".h5", ".hdf5")):
         import h5py
@@ -365,6 +377,7 @@ def load_dr4_epoch_astrometry(path, only_used_by_agis=True):
             cols = {name: g[name][()] for name in g}
             source_id = int(f.attrs["source_id"])
         ra0, dec0, jdref = cols["ra0"], cols["dec0"], JD_J2010
+        timesys = "tcb"
     else:
         from astropy.io import fits
         from astropy.table import Table
@@ -389,6 +402,7 @@ def load_dr4_epoch_astrometry(path, only_used_by_agis=True):
         ra0 = np.full(len(cols), header_float("RA0"))
         dec0 = np.full(len(cols), header_float("DEC0"))
         jdref = header_float("JDREF", JD_J2010)
+        timesys = str(header.get("TIMESYS", "TCB")).strip().lower()
 
     rec = []
     for i in range(len(cols["transit_id"])):
@@ -396,8 +410,14 @@ def load_dr4_epoch_astrometry(path, only_used_by_agis=True):
         n = len(t_ns)
         if n == 0:
             continue
-        jd = jdref + (t_ns + float(cols["obs_time_bary_corr"][i])) * 1e-9 / 86400.0
+        # Barycentric time since jdref, in days; kept apart from jdref for the TDB conversion below
+        days_since_jdref = ((t_ns + float(cols["obs_time_bary_corr"][i])) * u.ns).to_value(u.day)
+        jd = jdref + days_since_jdref
         jyear = _jd_to_jyear(jd)
+        # Older astropy (e.g. 4.2) reads variable-length logical (PL) columns as the raw
+        # FITS bytes 'T'/'F' (84/70), which would all count as True
+        used = np.asarray(cols["used_by_agis_al"][i])
+        used = (used == ord("T")) if used.dtype.kind in "iu" else used.astype(bool)
         rec.append(pd.DataFrame(dict(
             t_jyear=jyear,
             dt=jyear - DR4_REF_EPOCH_JYEAR,
@@ -408,8 +428,9 @@ def load_dr4_epoch_astrometry(path, only_used_by_agis=True):
             Dec0=np.full(n, dec0[i]),
             w=np.asarray(cols["centroid_pos_al"][i], dtype=float),
             w_err=np.asarray(cols["centroid_pos_error_al"][i], dtype=float),
-            used=np.asarray(cols["used_by_agis_al"][i], dtype=bool),
+            used=used,
             transit_id=np.full(n, int(cols["transit_id"][i]), dtype=np.int64),
+            days_since_jdref=days_since_jdref,
         )))
 
     # Same quality mask as load_dr4prerelease_epoch_astrometry (NaN padding and a missing
@@ -421,7 +442,14 @@ def load_dr4_epoch_astrometry(path, only_used_by_agis=True):
     if only_used_by_agis:
         good &= data["used"].values
     data = data[good].reset_index(drop=True)
-    print("source %d: %d CCD observations kept (of %d), %.2f - %.2f (Julian year)"
+
+    # BJD_TDB, after the mask so every time is finite (astropy 4.2 refuses NaN times);
+    # t_jyear and dt are then recomputed from it so every time stamp is on TDB
+    data["bjd_tdb"] = Time(jdref, data["days_since_jdref"].values, format="jd", scale=timesys).tdb.jd
+    data["t_jyear"] = _jd_to_jyear(data["bjd_tdb"].values)
+    data["dt"] = data["t_jyear"] - DR4_REF_EPOCH_JYEAR
+    data = data.drop(columns="days_since_jdref")
+    print("source %d: %d CCD observations kept (of %d), %.2f - %.2f (Julian year, TDB)"
           % (source_id, len(data), n0, data["t_jyear"].min(), data["t_jyear"].max()))
     return data
 
