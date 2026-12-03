@@ -129,6 +129,10 @@ Written to ``<DataParentDirectory>/<StarName>/<RunName>/``,
     ``TraceFigure.png``            the trace plot on its own
     ``MCMC_Samples.csv``           posterior samples of the summary variables
     ``CornerPlot.png``             corner plot
+    ``LOO_<RunName>.csv``          PSIS-LOO cross-validation (elpd_loo, its
+                                   standard error, p_loo, number of points,
+                                   number with Pareto k > 0.7) for each
+                                   likelihood term and, with RVs, their total
 
 Dependencies
 ------------
@@ -150,11 +154,13 @@ import matplotlib.pyplot as plt
 from matplotlib.backends.backend_pdf import PdfPages
 import os, sys
 import numpy as np
+import pandas as pd
 
 import exoplanet as xo
 import pymc3 as pm
 import theano.tensor as tt
 import pymc3_ext as pmx
+import arviz as az
 import corner
 
 import datetime
@@ -267,7 +273,7 @@ FitRV = False
 AstroFile = os.path.join(DataParentDirectory, "Gaia4",
                          "EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits")
 
-GuessOrbit = False
+GuessOrbit = True
 LinRVTrend = False    
 DeriveKfromA0 = True
 Nchains = 3
@@ -572,7 +578,7 @@ if FitBinary:
         # Binary Modelling 
         if not GuessOrbit:
             logPeriod = pm.Uniform('logPeriod', lower=np.log(10/365.25), upper=np.log(1e4/365.25), testval=np.log(1e3/365.25)) # years
-            loga0 = pm.Uniform('loga0', lower=np.log(1), upper=np.log(1000), testval=np.log(1e2)) # mas
+            loga0 = pm.Uniform('loga0', lower=np.log(1e-5), upper=np.log(1000), testval=np.log(1e2)) # mas
             cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=0) 
 
             # sqrt(e)*cos(omega), sqrt(e)*sin(omega)
@@ -847,17 +853,67 @@ print(datetime.datetime.now())
 print(f"{'='*29}\nFinished Posterior Estimation\n{'='*29}")
 
 
+# ----------------------------------------------------------------------
+# PSIS-LOO cross-validation (Vehtari, Gelman & Gabry 2017) from the
+# posterior: one value per likelihood term (astrometry, and the RVs when
+# they are fit) and, with more than one term, their sum. Every CCD
+# observation (and every RV) is one left-out point. elpd_loo is higher for
+# better out-of-sample prediction, and fits can only be compared on the same
+# data, e.g. the astrometry rows of a Single and a Binary fit of one star.
+# Points with Pareto k > 0.7 make that term's estimate unreliable.
+# ----------------------------------------------------------------------
+with model:
+    InferenceData = az.from_pymc3(trace=trace, model=model)
+
+LooRows = []
+LooPointwise = []
+for ObservedName in InferenceData.log_likelihood.data_vars:
+    Loo = az.loo(InferenceData, var_name=ObservedName, pointwise=True)
+    # arviz renamed loo -> elpd_loo and loo_se -> se in later versions
+    LooPointwise.append(np.asarray(Loo["loo_i"]).ravel())
+    LooRows.append(dict(Term=ObservedName,
+                        elpd_loo=float(Loo["elpd_loo"] if "elpd_loo" in Loo else Loo["loo"]),
+                        elpd_loo_se=float(Loo["se"] if "se" in Loo else Loo["loo_se"]),
+                        p_loo=float(Loo["p_loo"]),
+                        n_points=len(LooPointwise[-1]),
+                        n_pareto_k_above_0p7=int(np.sum(np.asarray(Loo["pareto_k"]) > 0.7))))
+if len(LooRows) > 1:
+    # elpd_loo is a sum over points, so the joint value is the sum of the terms;
+    # its standard error is computed the way arviz does, from all points together
+    AllPointwise = np.concatenate(LooPointwise)
+    LooRows.append(dict(Term="Total",
+                        elpd_loo=float(np.sum(AllPointwise)),
+                        elpd_loo_se=float(np.sqrt(len(AllPointwise) * np.var(AllPointwise))),
+                        p_loo=float(sum(Row["p_loo"] for Row in LooRows)),
+                        n_points=len(AllPointwise),
+                        n_pareto_k_above_0p7=int(sum(Row["n_pareto_k_above_0p7"] for Row in LooRows))))
+LooTable = pd.DataFrame(LooRows)
+LooTable.to_csv(os.path.join(ResultDirectory, 'LOO_{}.csv'.format(RunName)), index=False)
+print(f"{'='*16}\nPSIS-LOO results\n{'='*16}")
+print(LooTable.to_string(index=False))
+
+# One line per term for the MCMC figure titles and the summary table
+LooText = "\n".join("{} elpd_loo = {:.1f} ± {:.1f}{}".format(
+    Row["Term"], Row["elpd_loo"], Row["elpd_loo_se"],
+    ", {} pts Pareto k > 0.7".format(Row["n_pareto_k_above_0p7"]) if Row["n_pareto_k_above_0p7"] else "")
+    for Row in LooRows)
+
+
+
 ############ MCMC ############
 
+# The LOO values belong to the model that was sampled: the single-star one
+# in Single mode, otherwise the binary one
 SS_MCMC_ALCentroidPlot = PlotAstroAL(AstroDataset, soln=None, trace=trace, outdir=ResultDirectory,
-                                     label="Single Star", ModelKey='w_SSModel')
+                                     label="Single Star", ModelKey='w_SSModel',
+                                     Title=None if FitBinary else "Single Star MCMC\n" + LooText)
 if FitBinary:
     BS_MCMC_ALCentroidPlot = PlotAstroAL(AstroDataset, soln=None, trace=trace, outdir=ResultDirectory,
                                          label="Non Single Star", ModelKey='w_BSModel',
-                                         OrbitKey='w_orb')
+                                         OrbitKey='w_orb', Title="Non Single Star MCMC\n" + LooText)
 
 MCMC_SkyPlot = PlotAstroSky(AstroDataset, soln=None, trace=trace, outdir=ResultDirectory,
-                            label=StarName)
+                            label=StarName, Title="MCMC Fit for {}\n{}".format(StarName, LooText))
 
 
 ########################################################################
@@ -933,11 +989,12 @@ df = df.rename(columns={'index': 'Parameter'})
 TracesSummary, ax = plt.subplots(figsize=(12,8))
 ax.axis('tight')
 ax.axis('off')
-ax.set_title('Summary from {} chains'.format(trace.nchains))
+ax.set_title('Summary from {} chains\n{}'.format(trace.nchains, LooText))
 the_table = ax.table(cellText=df.values, colLabels=df.columns, loc='center')
 the_table.auto_set_font_size(False)
 
 df.to_csv(os.path.join(ResultDirectory, 'ChainSummary_{}.csv'.format(RunName)), index=False)
+
 
 
 
@@ -947,7 +1004,7 @@ df.to_csv(os.path.join(ResultDirectory, 'ChainSummary_{}.csv'.format(RunName)), 
 
 if FitBinary & FitRV:
     MCMCPosterior = PlotRVCurve(RVDict=RVDict, RV_GP=False,
-    		trace=trace, MakePlots=False, Title='MCMC', NPlanets=1)
+    		trace=trace, MakePlots=False, Title='MCMC\n' + LooText, NPlanets=1)
     
 
 ########################################################################
