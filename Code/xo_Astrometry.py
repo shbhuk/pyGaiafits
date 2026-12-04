@@ -160,7 +160,8 @@ Written to ``<DataParentDirectory>/<StarName>/<RunName>/``,
     ``CornerPlot.png``             corner plot
     ``LOO_<RunName>.csv``          PSIS-LOO cross-validation (elpd_loo, its
                                    standard error, p_loo, number of points,
-                                   number with Pareto k > 0.7) for each
+                                   number with Pareto k > 0.7, and the
+                                   per-point elpd values) for each
                                    likelihood term and, with RVs, their total
 
 Dependencies
@@ -341,9 +342,9 @@ if args['DeriveKfromA0'] is not None:
 
 ########################################
 ########################################
-if FitRV: Prefix = 'NonSingleStar_wRV'
-elif FitBinary: Prefix = 'NonSingleStar'
-else: Prefix = 'SingleStar'
+if FitRV: Prefix = 'NSS_wRV_'
+elif FitBinary: Prefix = 'NSS_'
+else: Prefix = 'SS_'
 
 RunName = Prefix + '_' + RunName + '_' +  StarName
 
@@ -1025,6 +1026,9 @@ print(f"{'='*29}\nFinished Posterior Estimation\n{'='*29}")
 # better out-of-sample prediction, and fits can only be compared on the same
 # data, e.g. the astrometry rows of a Single and a Binary fit of one star.
 # Points with Pareto k > 0.7 make that term's estimate unreliable.
+# The per-point values (elpd_loo_pointwise, space separated, in data order)
+# are saved so two fits of the same points can be compared with the paired
+# standard error, sqrt(N * var(elpd_i,Binary - elpd_i,Single)).
 # ----------------------------------------------------------------------
 with model:
     InferenceData = az.from_pymc3(trace=trace, model=model)
@@ -1040,7 +1044,8 @@ for ObservedName in InferenceData.log_likelihood.data_vars:
                         elpd_loo_se=float(Loo["se"] if "se" in Loo else Loo["loo_se"]),
                         p_loo=float(Loo["p_loo"]),
                         n_points=len(LooPointwise[-1]),
-                        n_pareto_k_above_0p7=int(np.sum(np.asarray(Loo["pareto_k"]) > 0.7))))
+                        n_pareto_k_above_0p7=int(np.sum(np.asarray(Loo["pareto_k"]) > 0.7)),
+                        elpd_loo_pointwise=" ".join("{:.6f}".format(Value) for Value in LooPointwise[-1])))
 if len(LooRows) > 1:
     # elpd_loo is a sum over points, so the joint value is the sum of the terms;
     # its standard error is computed the way arviz does, from all points together
@@ -1050,11 +1055,12 @@ if len(LooRows) > 1:
                         elpd_loo_se=float(np.sqrt(len(AllPointwise) * np.var(AllPointwise))),
                         p_loo=float(sum(Row["p_loo"] for Row in LooRows)),
                         n_points=len(AllPointwise),
-                        n_pareto_k_above_0p7=int(sum(Row["n_pareto_k_above_0p7"] for Row in LooRows))))
+                        n_pareto_k_above_0p7=int(sum(Row["n_pareto_k_above_0p7"] for Row in LooRows)),
+                        elpd_loo_pointwise=" ".join("{:.6f}".format(Value) for Value in AllPointwise)))
 LooTable = pd.DataFrame(LooRows)
 LooTable.to_csv(os.path.join(ResultDirectory, 'LOO_{}.csv'.format(RunName)), index=False)
 print(f"{'='*16}\nPSIS-LOO results\n{'='*16}")
-print(LooTable.to_string(index=False))
+print(LooTable.drop(columns="elpd_loo_pointwise").to_string(index=False))
 
 # One line per term for the MCMC figure titles and the summary table
 LooText = "\n".join("{} elpd_loo = {:.1f} ± {:.1f}{}".format(
