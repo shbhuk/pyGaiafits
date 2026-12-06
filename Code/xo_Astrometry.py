@@ -7,23 +7,37 @@ Overview
 The script reads the per-CCD along-scan (AL) abscissae for one ``source_id``
 from the Gaia DR4 pre-release epoch-astrometry VOTable and fits them with
 PyMC3 / exoplanet. It always fits a 5-parameter single-star model first.
-Depending on ``--Analysis`` it then builds a second model with a Keplerian
-photocentre orbit, optionally joined to an RV model, seeded from the
-single-star MAP solution. The final model is MAP-optimized, sampled with
-NUTS, and summarized in a multi-page PDF plus csv and png outputs.
+Depending on ``--Analysis`` it then also fits a 7-parameter acceleration
+model and a model with a Keplerian photocentre orbit, optionally joined to
+an RV model, both seeded from the single-star MAP solution. Every model is
+MAP-optimized, sampled with NUTS and summarized; all of them share one
+multi-page PDF and one PSIS-LOO file, plus csv and png outputs per model.
 
 Analysis modes
 --------------
+Each mode fits the models listed for it, one after another:
+
+    ``Single``     Single
+    ``Accel``      Single, Accel
+    ``Binary``     Single, Accel, Binary
+    ``Binary+RV``  Single, Accel, BinaryRV (no astrometry-only Binary)
+
+with Accel left out of every mode when ``DontRunAccel = True``. The models:
+
 ``Single``
     Position offsets (dRA, dDec), proper motions (PMRA, PMDec), parallax,
     and an along-scan jitter term.
+``Accel``
+    Single plus a constant proper-motion acceleration (AccRA, AccDec, in
+    mas/yr^2), as in Gaia's 7-parameter acceleration solutions: the
+    signature of a companion with a period much longer than the baseline.
 ``Binary``
-    The above plus a photocentre orbit in Campbell elements (P, a0, e,
+    Single plus a photocentre orbit in Campbell elements (P, a0, e,
     omega, Omega, i, T_peri), with the Thiele-Innes constants (A, B, F, G)
     recorded as derived quantities. By default the orbit is seeded from the
     Thiele-Innes grid search in ``xo_utils.scan_orbit_init``.
-``Binary+RV``
-    The above plus a joint RV model sharing (P, T_peri, e, omega) with the
+``BinaryRV`` (``--Analysis Binary+RV``)
+    Binary plus a joint RV model sharing (P, T_peri, e, omega) with the
     astrometric orbit. The RV semi-amplitude is by default derived from 
     a0, i, P and e so a single orbit fits both datasets (DeriveKfromA0=True);
     set DeriveKfromA0=False to sample K independently as a consistency check.
@@ -38,9 +52,12 @@ Scan geometry
     vector is ``(sin Theta, cos Theta)`` in (alpha*, delta), so the modelled
     abscissa is
 
-        w = sin(Theta) * (dRA  + PMRA  * dt)     <- East  term
-          + cos(Theta) * (dDec + PMDec * dt)     <- North term
-          + Parallax * ParallaxFactorAl  [+ orbit projected onto AL]
+        w = sin(Theta) * (dRA  + PMRA  * (dt - r dt^2))     <- East  term
+          + cos(Theta) * (dDec + PMDec * (dt - r dt^2))     <- North term
+          + Parallax * (1 - r dt) * ParallaxFactorAl  [+ orbit projected onto AL]
+
+    with r = v_r / d the perspective-acceleration rate (PerspectiveRate),
+    from the systemic RV st_radv in the config (r = 0 without it).
 
 Epochs
     ``dt`` is Julian years since J2017.5, the DR4 design-matrix reference
@@ -87,6 +104,8 @@ Command-line usage
 ------------------
     python xo_Astrometry.py --StarName Gaia4 --RunName SingleStarFit --Analysis Single
 
+    python xo_Astrometry.py --StarName Gaia4 --RunName AccelFit --Analysis Accel
+
     python xo_Astrometry.py --StarName Gaia4 --RunName BinaryStarFit --Analysis Binary \\
                             --GuessOrbit False
 
@@ -107,6 +126,8 @@ Inputs
         # Stellar Mass (Sol Mass)
         st_mass = 0.64
         st_masserr1 = 0.02
+        # Optional: systemic RV (km/s) for the perspective acceleration
+        st_radv = -12.3
 
         [Astrometry]
         # Gaia DR4 epoch astrometry: the archive's .fits or a Bhumi .h5,
@@ -150,19 +171,24 @@ Written to ``<DataParentDirectory>/<StarName>/<RunName>/``,
     ``<StarName>_config_<RunName>.txt``  copy of the config file used
     ``xo_Astrometry_<RunName>.py``       copy of this script as run
 
-    ``Plots_<RunName>.pdf``        orbit-grid initialization, MAP and MCMC
-                                   along-scan and sky plots, the posterior
-                                   summary table, the trace plot, and the
-                                   RV figures when RVs are fit
-    ``ChainSummary_<RunName>.csv`` the same table as csv
-    ``TraceFigure.png``            the trace plot on its own
-    ``MCMC_Samples.csv``           posterior samples of the summary variables
-    ``CornerPlot.png``             corner plot
+    ``Plots_<RunName>.pdf``        for each model fitted: MCMC along-scan
+                                   and sky plots, the posterior summary
+                                   table and the trace plot; the binary
+                                   pages also hold the orbit-grid
+                                   initialization and, with RVs, the RV
+                                   posterior figures
     ``LOO_<RunName>.csv``          PSIS-LOO cross-validation (elpd_loo, its
                                    standard error, p_loo, number of points,
                                    number with Pareto k > 0.7, and the
-                                   per-point elpd values) for each
-                                   likelihood term and, with RVs, their total
+                                   per-point elpd values) for each model
+                                   (column Model) and likelihood term and,
+                                   with RVs, their total
+
+    and for each model <Model> fitted (Single, Accel, Binary or BinaryRV):
+
+    ``ChainSummary_<Model>_<RunName>.csv``  the summary table as csv
+    ``MCMC_Samples_<Model>.csv``            posterior samples of the trace variables
+    ``CornerPlot_<Model>.png``              corner plot
 
 Dependencies
 ------------
@@ -203,6 +229,10 @@ import astropy.constants as ac
 AuPerYearInMetresPerSecond = (1.0 * u.au / u.yr).to_value(u.m / u.s)
 # Fixed-point iterations for the companion masses; each contracts the error by at most 2/3
 CompanionMassIterations = 50
+# Upper limit on the binary eccentricity. exoplanet's Kepler solver fails at
+# e = 1, which |ecs|^2 reaches in floating point at the edge of the unit disk,
+# so ecc = MaxEccentricity * |ecs|^2
+MaxEccentricity = 0.99
 
 try:
 	pwd = os.path.dirname(os.path.abspath(__file__))
@@ -226,7 +256,33 @@ JD_REF_DR4 = JD_J2000 + (DR4_DESIGN_MATRIX_REF_JYEAR - 2000.0) * 365.25
 # Note that Gaia time values are in TCB standard (Barycentric Coordinate Time), which is different from TDB.
 # The difference between the two is ~ 24 seconds and is linearly increasing.
 
-def SingleStarAstrometry(Data, dt, dRA, dDec, PMRA, PMDec, Parallax):
+def PerspectiveRate(Parallax, RadialVelocity):
+    """
+    Perspective-acceleration rate r = v_r / d, in 1/yr.
+
+    A star moving radially changes distance, so to first order in r*t its
+    proper motion and parallax evolve as mu(t) = mu (1 - 2 r t) and
+    parallax(t) = parallax (1 - r t). Integrating the proper motion moves
+    the position by mu (t - r t^2) instead of mu t.
+
+    Parameters
+    ----------
+    Parallax : float or theano tensor
+        Parallax, mas.
+    RadialVelocity : float
+        Systemic radial velocity, km/s (positive receding).
+
+    Returns
+    -------
+    r : float or theano tensor
+        v_r / d in 1/yr.
+
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 4
+    """
+    return RadialVelocity * Parallax * ((u.km / u.s) * u.mas.to(u.rad) / u.au).to_value(1 / u.yr)
+
+
+def SingleStarAstrometry(Data, dt, dRA, dDec, PMRA, PMDec, Parallax, RadialVelocity=0.0):
     """
     Modelled along-scan (AL) abscissa for a 5-parameter single-star solution.
 
@@ -255,6 +311,9 @@ def SingleStarAstrometry(Data, dt, dRA, dDec, PMRA, PMDec, Parallax):
         Proper motions, mas/yr; PMRA is mu_alpha* = mu_alpha cos(dec).
     Parallax : float or theano tensor
         Parallax, mas.
+    RadialVelocity : float, optional
+        Systemic radial velocity, km/s, for the perspective acceleration
+        (see PerspectiveRate). 0 leaves it out.
 
     Returns
     -------
@@ -265,8 +324,13 @@ def SingleStarAstrometry(Data, dt, dRA, dDec, PMRA, PMDec, Parallax):
     
     Theta = Data['Theta'].values
 
+    # Perspective acceleration: the proper motion moves the star by
+    # mu (t - r t^2) and the parallax scales by (1 - r t)
+    Rate = PerspectiveRate(Parallax, RadialVelocity)
+    PMTime = dt - Rate * dt**2
+
     # Along scan coordinate
-    w = np.sin(Theta)*(dRA + PMRA*dt) + np.cos(Theta)*(dDec + PMDec*dt) + Parallax*Data['ParallaxFactorAl']
+    w = np.sin(Theta)*(dRA + PMRA*PMTime) + np.cos(Theta)*(dDec + PMDec*PMTime) + Parallax*(1.0 - Rate*dt)*Data['ParallaxFactorAl'].values
     #       ^ East term                      ^ North term    
 
     return w
@@ -275,10 +339,14 @@ def SingleStarAstrometry(Data, dt, dRA, dDec, PMRA, PMDec, Parallax):
 
 
 # ----------------------------------------------------------------------
-# Defaults. StarName, RunName, FitBinary, FitRV, GuessOrbit and
+# Defaults. StarName, RunName, FitAccel, FitBinary, FitRV, GuessOrbit and
 # DeriveKfromA0 are overridden by the command-line arguments below whenever
-# those are given (FitBinary and FitRV through --Analysis). The data files,
-# the stellar mass and the RV trend degree come from the star's config file.
+# those are given (FitAccel, FitBinary and FitRV through --Analysis). The data files,
+# the stellar mass, the RV trend degree and st_radv come from the star's
+# config file.
+#   DontRunAccel : True never fits the acceleration model, whatever
+#                --Analysis asks for; False fits it for Accel, Binary and
+#                Binary+RV.
 #   GuessOrbit : seed the orbit from scan_orbit_init's Thiele-Innes grid
 #                search instead of broad uninformative priors.
 #   Nchains    : parallel NUTS chains, also the number of cores used.
@@ -293,8 +361,10 @@ def SingleStarAstrometry(Data, dt, dRA, dDec, PMRA, PMDec, Parallax):
 
 StarName = 'Gaia4'
 RunName = 'TestBinaryFit'
+FitAccel = True
 FitBinary = True
 FitRV = False
+DontRunAccel = False
 
 GuessOrbit = True
 DeriveKfromA0 = True
@@ -309,7 +379,7 @@ Nchains = 3
 parser = argparse.ArgumentParser(description="Run Astrometric Fit")
 parser.add_argument("--StarName", required=False, type=str, default=None, help="StarName")
 parser.add_argument("--RunName", required=False, type=str, default=None, help="RunName")
-parser.add_argument("--Analysis", choices=["Single", "Binary", "Binary+RV"], default=None)
+parser.add_argument("--Analysis", choices=["Single", "Accel", "Binary", "Binary+RV"], default=None)
 parser.add_argument("--GuessOrbit", choices=["True", "False"], default=None,
 	help="Seed the orbit from the Thiele-Innes grid search (True) or use broad priors (False)")
 parser.add_argument("--DeriveKfromA0", choices=["True", "False"], default=None,
@@ -324,14 +394,24 @@ if args['RunName'] is not None:
 
 if args['Analysis'] is not None:
     if args['Analysis'] == 'Single': 
+        FitAccel = False
+        FitBinary = False
+        FitRV = False
+    elif args['Analysis'] == 'Accel': 
+        FitAccel = True
         FitBinary = False
         FitRV = False
     elif args['Analysis'] == 'Binary': 
+        FitAccel = True
         FitBinary = True        
         FitRV = False
     elif args['Analysis'] == 'Binary+RV': 
+        FitAccel = True
         FitBinary = True        
         FitRV = True
+
+if DontRunAccel:
+    FitAccel = False
 
 if args['GuessOrbit'] is not None:
 	GuessOrbit = args['GuessOrbit'] == 'True'
@@ -344,6 +424,7 @@ if args['DeriveKfromA0'] is not None:
 ########################################
 if FitRV: Prefix = 'NSS_wRV_'
 elif FitBinary: Prefix = 'NSS_'
+elif FitAccel: Prefix = 'SSAccel_'
 else: Prefix = 'SS_'
 
 RunName = Prefix + '_' + RunName + '_' +  StarName
@@ -378,6 +459,9 @@ TargetConfig.read(ConfigFilePath)
 
 ####################################################################
 M_star = float(TargetConfig['Stellar']['st_mass']), float(TargetConfig['Stellar']['st_masserr1'])
+# Systemic RV (km/s) for the perspective acceleration; left out (0) if not given
+RadialVelocityKms = float(TargetConfig['Stellar'].get('st_radv', fallback='0'))
+print("Perspective acceleration with st_radv = {} km/s".format(RadialVelocityKms))
 
 # Data files are assumed to be in Data/<StarName>/; os.path.join keeps an
 # absolute path as it is
@@ -535,11 +619,159 @@ if FitRV:
 ########################################################################
 ########################################################################
 # ----------------------------------------------------------------------
-# Stage 1: single-star (5-parameter) fit.
-#
-# Runs in every mode. For Single it is the final model; otherwise only its
-# MAP solution is used, to seed the test values of the shared parameters
-# in stage 2, and the model itself is discarded.
+# Models fitted, in order. Single always runs. Accel runs for --Analysis
+# Accel, Binary and Binary+RV unless DontRunAccel is True. Binary, or
+# BinaryRV (the joint astrometry + RV model, which replaces the
+# astrometry-only Binary), runs for --Analysis Binary or Binary+RV. Each
+# model gets its own MAP fit and NUTS sampling and writes its own files;
+# all of them go into the one PDF and the one LOO file.
+# ----------------------------------------------------------------------
+ModelsToRun = ['Single'] + (['Accel'] if FitAccel else []) + ((['BinaryRV'] if FitRV else ['Binary']) if FitBinary else [])
+print("Models to fit: " + ", ".join(ModelsToRun))
+
+LooFilePath = os.path.join(ResultDirectory, 'LOO_{}.csv'.format(RunName))
+AllLooRows = []      # PSIS-LOO rows of every model fitted so far
+PdfFigures = []      # figures for the PDF, in page order
+
+
+def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnlyVarNames):
+    """
+    NUTS-sample one model from its MAP solution, add its PSIS-LOO to the LOO
+    file, and write its posterior outputs.
+
+    Sampling is via pymc3_ext, started at the MAP solution. target_accept
+    is high because the orbital parameters are strongly correlated; raise
+    tune/draws for poorly constrained orbits.
+
+    PSIS-LOO cross-validation (Vehtari, Gelman & Gabry 2017) is computed
+    for each likelihood term of the model (astrometry, and the RVs when
+    they are fit) and, with more than one term, their sum. Every CCD
+    observation (and every RV) is one left-out point. elpd_loo is higher
+    for better out-of-sample prediction, and models can only be compared
+    on the same data, e.g. the astrometry rows of Single, Accel and Binary.
+    Points with Pareto k > 0.7 make that term's estimate unreliable. The
+    per-point values (elpd_loo_pointwise, space separated, in data order)
+    are saved so two models of the same points can be compared with the
+    paired standard error, sqrt(N * var(elpd_i,A - elpd_i,B)). The rows,
+    tagged with ModelName, are appended to AllLooRows and the LOO file is
+    rewritten, so it holds every model finished so far.
+
+    Writes MCMC_Samples_<ModelName>.csv, CornerPlot_<ModelName>.png and
+    ChainSummary_<ModelName>_<RunName>.csv into ResultDirectory; the trace
+    plot goes into the PDF only.
+
+    Parameters
+    ----------
+    model : pymc3.Model
+    MapSolution : dict
+        MAP solution of the model, the sampler's starting point.
+    ModelName : str
+        'Single', 'Accel', 'Binary' or 'BinaryRV'.
+    TraceVarNames : list of str
+        Variables in the trace plot, samples csv, corner plot and summary.
+    SummaryOnlyVarNames : list of str
+        Further (derived) variables in the summary table only.
+
+    Returns
+    -------
+    trace : pymc3.MultiTrace
+    LooText : str
+        One line per likelihood term, for figure titles.
+    TracesSummary : matplotlib.figure.Figure
+        The summary table as a figure.
+    TraceFigure : matplotlib.figure.Figure
+        The trace plot.
+
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 4
+    """
+    print(f"{'='*29}\nStarting Posterior Estimation: {ModelName}\n{'='*29}")
+    with model:
+        trace = pmx.sample(
+            tune=1500, # 3000
+            draws=1000, # 1500
+            start=MapSolution,
+            cores=Nchains,
+            chains=Nchains,
+            initial_accept=0.85,
+            target_accept=0.95,
+        )
+        InferenceData = az.from_pymc3(trace=trace, model=model)
+    print(datetime.datetime.now())
+    print(f"{'='*29}\nFinished Posterior Estimation: {ModelName}\n{'='*29}")
+
+    LooRows = []
+    LooPointwise = []
+    for ObservedName in InferenceData.log_likelihood.data_vars:
+        Loo = az.loo(InferenceData, var_name=ObservedName, pointwise=True)
+        # arviz renamed loo -> elpd_loo and loo_se -> se in later versions
+        LooPointwise.append(np.asarray(Loo["loo_i"]).ravel())
+        LooRows.append(dict(Model=ModelName, Term=ObservedName,
+                            elpd_loo=float(Loo["elpd_loo"] if "elpd_loo" in Loo else Loo["loo"]),
+                            elpd_loo_se=float(Loo["se"] if "se" in Loo else Loo["loo_se"]),
+                            p_loo=float(Loo["p_loo"]),
+                            n_points=len(LooPointwise[-1]),
+                            n_pareto_k_above_0p7=int(np.sum(np.asarray(Loo["pareto_k"]) > 0.7)),
+                            elpd_loo_pointwise=" ".join("{:.6f}".format(Value) for Value in LooPointwise[-1])))
+    if len(LooRows) > 1:
+        # elpd_loo is a sum over points, so the joint value is the sum of the terms;
+        # its standard error is computed the way arviz does, from all points together
+        AllPointwise = np.concatenate(LooPointwise)
+        LooRows.append(dict(Model=ModelName, Term="Total",
+                            elpd_loo=float(np.sum(AllPointwise)),
+                            elpd_loo_se=float(np.sqrt(len(AllPointwise) * np.var(AllPointwise))),
+                            p_loo=float(sum(Row["p_loo"] for Row in LooRows)),
+                            n_points=len(AllPointwise),
+                            n_pareto_k_above_0p7=int(sum(Row["n_pareto_k_above_0p7"] for Row in LooRows)),
+                            elpd_loo_pointwise=" ".join("{:.6f}".format(Value) for Value in AllPointwise)))
+    AllLooRows.extend(LooRows)
+    LooTable = pd.DataFrame(AllLooRows)
+    LooTable.to_csv(LooFilePath, index=False)
+    print(f"{'='*16}\nPSIS-LOO results\n{'='*16}")
+    print(LooTable.drop(columns="elpd_loo_pointwise").to_string(index=False))
+
+    # One line per term for the MCMC figure titles and the summary table
+    LooText = "\n".join("{} {} elpd_loo = {:.1f} ± {:.1f}{}".format(
+        ModelName, Row["Term"], Row["elpd_loo"], Row["elpd_loo_se"],
+        ", {} pts Pareto k > 0.7".format(Row["n_pareto_k_above_0p7"]) if Row["n_pareto_k_above_0p7"] else "")
+        for Row in LooRows)
+
+    with model:
+        TracePlot = pm.traceplot(trace, var_names=TraceVarNames)
+        TraceFigure = TracePlot[0][0].get_figure()
+        samples = pm.trace_to_dataframe(trace, varnames=TraceVarNames)
+    samples.to_csv(os.path.join(ResultDirectory, 'MCMC_Samples_{}.csv'.format(ModelName)), index=False)
+    print(f"{'='*29}\nFinished Saving Trace Results\n{'='*29}")
+
+    try:
+        CornerPlot = corner.corner(samples, quantiles=[0.16, 0.5, 0.84],
+                show_titles=True, title_kwargs={"fontsize": 12}, use_math_text=True)
+        CornerPlot.savefig(os.path.join(ResultDirectory, 'CornerPlot_{}.png'.format(ModelName)), dpi=360)
+        print(f"{'='*27}\nFinished Saving Corner Plot\n{'='*27}")
+    except Exception as e:
+        print(e)
+        print("Could not save corner plot")
+
+    with model:
+        df = pm.summary(trace, var_names=TraceVarNames + SummaryOnlyVarNames,
+                        stat_funcs={"median": np.median})
+    df.reset_index(inplace=True)
+    df = df.rename(columns={'index': 'Parameter'})
+    df.to_csv(os.path.join(ResultDirectory, 'ChainSummary_{}_{}.csv'.format(ModelName, RunName)), index=False)
+
+    # The summary DataFrame as a table figure, for the PDF
+    TracesSummary, ax = plt.subplots(figsize=(12,8))
+    ax.axis('tight')
+    ax.axis('off')
+    ax.set_title('{} model: summary from {} chains\n{}'.format(ModelName, trace.nchains, LooText))
+    the_table = ax.table(cellText=df.values, colLabels=df.columns, loc='center')
+    the_table.auto_set_font_size(False)
+
+    return trace, LooText, TracesSummary, TraceFigure
+
+
+# ----------------------------------------------------------------------
+# Stage 1: single-star (5-parameter) fit. Runs in every mode; its MAP
+# solution also seeds the shared parameters of the Accel and Binary models.
 #
 # The likelihood is a zero-mean Normal on the residuals, equivalent to a
 # Normal on w but letting the jitter enter the width directly.
@@ -548,7 +780,7 @@ if FitRV:
 # ----------------------------------------------------------------------
 print("Starting with single star fit")
 
-with pm.Model() as model:
+with pm.Model() as SingleModel:
     
     Parallax = pm.Uniform("Parallax", lower=1e-3, upper=1000, testval=10.0)
 
@@ -563,7 +795,7 @@ with pm.Model() as model:
     logAstroJitter = pm.Normal("logAstroJitter", mu=0.0, sigma=1.0)
 
     # Define the Single Star Model
-    w_SingleModel = SingleStarAstrometry(AstroDataset, AstroDataset['dt'].values,  dRA, dDec, PMRA, PMDec, Parallax)
+    w_SingleModel = SingleStarAstrometry(AstroDataset, AstroDataset['dt'].values,  dRA, dDec, PMRA, PMDec, Parallax, RadialVelocityKms)
     w_SSModel = pm.Deterministic("w_SSModel", w_SingleModel) 
     Residuals = AstroDataset['w'].values - w_SSModel
 
@@ -577,26 +809,119 @@ with pm.Model() as model:
     # the observations reconstructed onto it by projecting each AL residual
     # back along its own scan direction. Only the AL component is
     # measured, so these points are a visualization, not 2D positions.
+    PMTime = AstroDataset['dt'].values - PerspectiveRate(Parallax, RadialVelocityKms) * AstroDataset['dt'].values**2
     RA_model_SS = pm.Deterministic("RA_model_SS",
-        dRA + (PMRA * AstroDataset['dt'].values))   
+        dRA + (PMRA * PMTime))   
     Dec_model_SS = pm.Deterministic("Dec_model_SS",
-        dDec + (PMDec * AstroDataset['dt'].values))
+        dDec + (PMDec * PMTime))
 
     RA_data_SS = pm.Deterministic("RA_data_SS", RA_model_SS + Residuals* np.sin(Theta))
     Dec_data_SS = pm.Deterministic("Dec_data_SS", Dec_model_SS + Residuals* np.cos(Theta))    
 
     # Double check that everything looks good - we shouldn't see any NaNs!
-    print(model.check_test_point())
-    map_soln = model.test_point
-    map_soln = pmx.optimize(map_soln)   # final joint stage, everything moves together
+    print(SingleModel.check_test_point())
+    SingleMapSolution = pmx.optimize(SingleModel.test_point)
     print(f"{'='*25}\nFinished MAP optimization\n{'='*25}")
 
-print("""Finished Single Star Fit """)
-
-print(model.logp(map_soln))
-for k, v in sorted(map_soln.items()):
+print("""Finished Single Star MAP""")
+print(SingleModel.logp(SingleMapSolution))
+for k, v in sorted(SingleMapSolution.items()):
     if not k.endswith("__") and np.ndim(v) == 0:
         print("  %-14s % .6g" % (k, float(v)))
+
+SingleVarNames = ['PMRA', 'PMDec', 'dRA', 'dDec', 'logAstroJitter', 'Parallax']
+SingleTrace, SingleLooText, SingleSummaryFigure, SingleTraceFigure = SampleAndSummarise(
+    SingleModel, SingleMapSolution, 'Single', SingleVarNames, [])
+
+# Figures: MCMC along-scan and sky plots, summary table, trace plot
+PdfFigures += [
+    PlotAstroAL(AstroDataset, soln=None, trace=SingleTrace, outdir=ResultDirectory,
+                label="Single Star", ModelKey='w_SSModel', Title="Single Star MCMC\n" + SingleLooText),
+    PlotAstroSky(AstroDataset, soln=None, trace=SingleTrace, outdir=ResultDirectory,
+                 label=StarName, Title="Single Star MCMC Fit for {}\n{}".format(StarName, SingleLooText)),
+    SingleSummaryFigure, SingleTraceFigure]
+
+########################################################################
+########################################################################
+
+if FitAccel:
+
+    # ------------------------------------------------------------------
+    # Stage 2: acceleration (7-parameter) fit -- the single-star model plus
+    # a constant acceleration of the proper motion, as in Gaia's
+    # 7-parameter acceleration solutions. A companion with a period much
+    # longer than the observing baseline shows up as this curvature rather
+    # than as a closed orbit. The position gains 1/2 (AccRA, AccDec) dt^2,
+    # with dt in years from J2017.5; this is separate from the perspective
+    # acceleration, which is fixed by st_radv and already in
+    # SingleStarAstrometry. Seeded from the single-star MAP.
+    # ------------------------------------------------------------------
+    print("Now the acceleration fit")
+    with pm.Model() as AccelModel:
+
+        Parallax = pm.Uniform("Parallax", lower=1e-3, upper=1000, testval=SingleMapSolution['Parallax']) # mas
+
+        # Stellar proper motion
+        PMRA = pm.Normal("PMRA", mu=0.0, sd=500.0, testval=SingleMapSolution['PMRA']) # ra*cos(dec), mas/yr
+        PMDec = pm.Normal("PMDec", mu=0.0, sd=500.0, testval=SingleMapSolution['PMDec'])
+
+        # Stellar position offest
+        dRA = pm.Normal("dRA", mu=0.0, sd=10.0, testval=SingleMapSolution['dRA']) # ra*cos(dec), mas
+        dDec = pm.Normal("dDec", mu=0.0, sd=10.0, testval=SingleMapSolution['dDec'])
+
+        logAstroJitter = pm.Normal("logAstroJitter", mu=0.0, sigma=1.0, testval=SingleMapSolution['logAstroJitter'])
+
+        # Proper-motion acceleration, mas/yr^2: AccRA = d(PMRA)/dt, AccDec = d(PMDec)/dt
+        AccRA = pm.Normal("AccRA", mu=0.0, sd=10.0, testval=0.0)
+        AccDec = pm.Normal("AccDec", mu=0.0, sd=10.0, testval=0.0)
+        HalfDtSquared = 0.5 * AstroDataset['dt'].values**2
+
+        # Single-star model plus the acceleration projected onto the scan
+        # direction (East with sin(Theta), North with cos(Theta))
+        w_SingleModel = SingleStarAstrometry(AstroDataset, AstroDataset['dt'].values,  dRA, dDec, PMRA, PMDec, Parallax, RadialVelocityKms)
+        w_AccelModel = pm.Deterministic("w_AccelModel",
+            w_SingleModel + (AccRA * np.sin(Theta) + AccDec * np.cos(Theta)) * HalfDtSquared)
+        Residuals = AstroDataset['w'].values - w_AccelModel
+
+        AccelAstrometryLogLike = pm.Normal("AccelAstrometryObs",
+            mu=0,
+            sd=tt.sqrt(tt.exp(logAstroJitter)**2 + AstroDataset['w_err'].values**2),
+            observed=Residuals)
+
+        #### Things needed for plotting ####
+        # Accelerated proper-motion track on the sky (parallax left out),
+        # and the observations reconstructed onto it, as for the single star
+        PMTime = AstroDataset['dt'].values - PerspectiveRate(Parallax, RadialVelocityKms) * AstroDataset['dt'].values**2
+        RA_model_Accel = pm.Deterministic("RA_model_Accel",
+            dRA + (PMRA * PMTime) + (AccRA * HalfDtSquared))
+        Dec_model_Accel = pm.Deterministic("Dec_model_Accel",
+            dDec + (PMDec * PMTime) + (AccDec * HalfDtSquared))
+
+        RA_data_Accel = pm.Deterministic("RA_data_Accel", RA_model_Accel + Residuals * np.sin(Theta))
+        Dec_data_Accel = pm.Deterministic("Dec_data_Accel", Dec_model_Accel + Residuals * np.cos(Theta))
+
+        # Double check that everything looks good - we shouldn't see any NaNs!
+        print(AccelModel.check_test_point())
+        AccelMapSolution = pmx.optimize(AccelModel.test_point)
+        print(f"{'='*25}\nFinished MAP optimization\n{'='*25}")
+
+    print("""Finished Acceleration MAP""")
+    print(AccelModel.logp(AccelMapSolution))
+    for k, v in sorted(AccelMapSolution.items()):
+        if not k.endswith("__") and np.ndim(v) == 0:
+            print("  %-14s % .6g" % (k, float(v)))
+
+    AccelVarNames = SingleVarNames + ['AccRA', 'AccDec']
+    AccelTrace, AccelLooText, AccelSummaryFigure, AccelTraceFigure = SampleAndSummarise(
+        AccelModel, AccelMapSolution, 'Accel', AccelVarNames, [])
+
+    PdfFigures += [
+        PlotAstroAL(AstroDataset, soln=None, trace=AccelTrace, outdir=ResultDirectory,
+                    label="Acceleration", ModelKey='w_AccelModel', Title="Acceleration MCMC\n" + AccelLooText),
+        PlotAstroSky(AstroDataset, soln=None, trace=AccelTrace, outdir=ResultDirectory,
+                     label=StarName, ModelSuffix='Accel', ModelLabel='Acceleration',
+                     Title="Acceleration MCMC Fit for {}\n{}".format(StarName, AccelLooText)),
+        AccelSummaryFigure, AccelTraceFigure]
 
 ########################################################################
 ########################################################################
@@ -604,44 +929,43 @@ for k, v in sorted(map_soln.items()):
 if FitBinary:
 
     # ------------------------------------------------------------------
-    # Stage 2: single star + photocentre orbit (+ RVs).
-    #
-    # A fresh pm.Model is opened and the name `model` is rebound to it, so
-    # everything after this block refers to the binary model. The
-    # astrometric parameters are re-declared with test values taken from
-    # the stage-1 MAP. Note the Parallax prior here extends to 1000 mas,
-    # against 100 mas in stage 1.
+    # Stage 3: single star + photocentre orbit (+ RVs for Binary+RV, which
+    # replaces the astrometry-only binary fit). The astrometric parameters
+    # are re-declared with test values from the single-star MAP; there is
+    # no acceleration term, which a long-period orbit would mimic.
     # ------------------------------------------------------------------
+    BinaryModelName = 'BinaryRV' if FitRV else 'Binary'
     print("Now to binary star fit" + (" + RV" if FitRV else ""))    
-    with pm.Model() as model:
+    with pm.Model() as BinaryModel:
         
         # Stellar mass (Msun) from the config, as in pyexofits. Its prior is
         # all it has: it only enters the companion masses (m2_astro, m2_spec).
         BoundedNormal = pm.Bound(pm.Normal, lower=0, upper=1.5)
         m_star = BoundedNormal("m_star", mu=M_star[0], sd=M_star[1], testval=M_star[0])
 
-        Parallax = pm.Uniform("Parallax", lower=1e-3, upper=1000, testval=map_soln['Parallax']) # mas
+        Parallax = pm.Uniform("Parallax", lower=1e-3, upper=1000, testval=SingleMapSolution['Parallax']) # mas
     
         # Stellar proper motion
-        PMRA = pm.Normal("PMRA", mu=0.0, sd=500.0, testval=map_soln['PMRA']) # ra*cos(dec), mas/yr
-        PMDec = pm.Normal("PMDec", mu=0.0, sd=500.0, testval=map_soln['PMDec'])
+        PMRA = pm.Normal("PMRA", mu=0.0, sd=500.0, testval=SingleMapSolution['PMRA']) # ra*cos(dec), mas/yr
+        PMDec = pm.Normal("PMDec", mu=0.0, sd=500.0, testval=SingleMapSolution['PMDec'])
     
         # Stellar position offest
-        dRA = pm.Normal("dRA", mu=0.0, sd=10.0, testval=map_soln['dRA']) # ra*cos(dec), mas
-        dDec = pm.Normal("dDec", mu=0.0, sd=10.0, testval=map_soln['dDec'])
+        dRA = pm.Normal("dRA", mu=0.0, sd=10.0, testval=SingleMapSolution['dRA']) # ra*cos(dec), mas
+        dDec = pm.Normal("dDec", mu=0.0, sd=10.0, testval=SingleMapSolution['dDec'])
     
-        logAstroJitter = pm.Normal("logAstroJitter", mu=0.0, sigma=1.0, testval=map_soln['logAstroJitter'])
+        logAstroJitter = pm.Normal("logAstroJitter", mu=0.0, sigma=1.0, testval=SingleMapSolution['logAstroJitter'])
             
         # Define the Single Star Model
-        w_SingleModel = SingleStarAstrometry(AstroDataset, AstroDataset['dt'].values,  dRA, dDec, PMRA, PMDec, Parallax)
+        w_SingleModel = SingleStarAstrometry(AstroDataset, AstroDataset['dt'].values,  dRA, dDec, PMRA, PMDec, Parallax, RadialVelocityKms)
         w_SSModel = pm.Deterministic("w_SSModel", w_SingleModel) 
         Residuals = AstroDataset['w'].values - w_SSModel
     
         #### Things needed for plotting ####
+        PMTime = AstroDataset['dt'].values - PerspectiveRate(Parallax, RadialVelocityKms) * AstroDataset['dt'].values**2
         RA_model_SS = pm.Deterministic("RA_model_SS",
-            dRA + (PMRA * AstroDataset['dt'].values))   
+            dRA + (PMRA * PMTime))   
         Dec_model_SS = pm.Deterministic("Dec_model_SS",
-            dDec + (PMDec * AstroDataset['dt'].values))
+            dDec + (PMDec * PMTime))
     
         RA_data_SS = pm.Deterministic("RA_data_SS", RA_model_SS + Residuals* np.sin(Theta))
         Dec_data_SS = pm.Deterministic("Dec_data_SS", Dec_model_SS + Residuals* np.cos(Theta))
@@ -684,20 +1008,23 @@ if FitBinary:
             # Eccentricity and argument of periastron (small omega, deg). pl_orblper is the
             # photocentre's omega, i.e. the reported omega_deg; the sampled
             # omega is 180 deg from it (see the sign note at the RV model).
-            Eccentricity = ConfigPrior('pl_orbeccen', Lower=0, Upper=1)
+            if (TargetConfig.get('Planet', 'pl_orbeccen_priortype', fallback='').strip() == 'Uniform'
+                    and float(TargetConfig['Planet']['pl_orbeccen_2']) > MaxEccentricity):
+                sys.exit("pl_orbeccen_2 must be <= MaxEccentricity = {}".format(MaxEccentricity))
+            Eccentricity = ConfigPrior('pl_orbeccen', Lower=0, Upper=MaxEccentricity)
             ArgumentOfPeriastronDeg = ConfigPrior('pl_orblper')
             if (Eccentricity is None) and (ArgumentOfPeriastronDeg is None):
-                # sqrt(e)*cos(omega), sqrt(e)*sin(omega)
+                # sqrt(e/MaxEccentricity)*cos(omega), sqrt(e/MaxEccentricity)*sin(omega)
                 ecs = pmx.UnitDisk("ecs", testval=np.array([0.5, 0.5]))
             else:
                 # Defaults for the one not given match the unit disk: uniform e and omega
                 if Eccentricity is None:
-                    Eccentricity = pm.Uniform('pl_orbeccen', lower=0., upper=1., testval=0.5)
+                    Eccentricity = pm.Uniform('pl_orbeccen', lower=0., upper=MaxEccentricity, testval=0.5)
                 if ArgumentOfPeriastronDeg is None:
                     SampledOmega = pmx.Angle("omega_sampled", testval=45*np.pi/180)
                 else:
                     SampledOmega = ArgumentOfPeriastronDeg * np.pi / 180.0 - np.pi
-                ecs = pm.Deterministic("ecs", tt.sqrt(Eccentricity) * tt.stack([tt.cos(SampledOmega), tt.sin(SampledOmega)]))
+                ecs = pm.Deterministic("ecs", tt.sqrt(Eccentricity / MaxEccentricity) * tt.stack([tt.cos(SampledOmega), tt.sin(SampledOmega)]))
 
             # Longitude of the ascending node (big Omega, deg); not an archive label. As for
             # omega, pl_orblan is the reported Omega_deg, 180 deg from the sampled Omega.
@@ -731,17 +1058,18 @@ if FitBinary:
             loga0 = pm.Normal("loga0", mu=np.log(InitBinaryOrbitPriors["a0"]), sd=2.0,
                           testval=np.log(InitBinaryOrbitPriors["a0"]))
             cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=InitBinaryOrbitPriors['cosi']) 
-            # ecs = sqrt(e) * (cos omega, sin omega). A circular grid
-            # solution is nudged to sqrt(e) = 0.05 so the sampler does not
-            # start at the disk centre, where omega is undefined.
-            se = np.sqrt(InitBinaryOrbitPriors["e"]) if InitBinaryOrbitPriors["e"] > 0 else 0.05
+            # ecs = sqrt(e/MaxEccentricity) * (cos omega, sin omega). A circular grid
+            # solution is nudged to |ecs| = 0.05 so the sampler does not
+            # start at the disk centre, where omega is undefined, and a
+            # start at or above MaxEccentricity is pulled inside the disk.
+            se = min(np.sqrt(InitBinaryOrbitPriors["e"] / MaxEccentricity), 0.99) if InitBinaryOrbitPriors["e"] > 0 else 0.05
             ecs = pmx.UnitDisk("ecs", testval=np.array(
                 [se * np.cos(InitBinaryOrbitPriors["omega"]), se * np.sin(InitBinaryOrbitPriors["omega"])]))
             Omega = pmx.Angle("Omega", testval=InitBinaryOrbitPriors["Omega"])
             phase = pmx.Angle("phase", testval=InitBinaryOrbitPriors["phase"])
     
         
-        # Derived Campbell elements. ecc = |ecs|^2 and
+        # Derived Campbell elements. ecc = MaxEccentricity * |ecs|^2 and
         # omega = atan2(ecs_y, ecs_x); sampling in the unit disk avoids the
         # e-omega degeneracy at low e. tperi is in years since J2017.5, on
         # the same axis as dt.
@@ -753,7 +1081,7 @@ if FitBinary:
         incl = pm.Deterministic('incl', tt.arccos(cosi))
         pm.Deterministic("incl_deg", incl * 180.0 / np.pi)
     
-        ecc = pm.Deterministic("ecc", tt.sum(ecs ** 2))
+        ecc = pm.Deterministic("ecc", MaxEccentricity * tt.sum(ecs ** 2))
         omega = pm.Deterministic("omega", tt.arctan2(ecs[1], ecs[0]))
         # pm.Deterministic("omega_deg", omega * 180.0 / np.pi) # Argument of periastron
         # pm.Deterministic("Omega_deg", Omega * 180.0 / np.pi) # Longitude of Ascending Node
@@ -954,280 +1282,71 @@ if FitBinary:
             observed=Residuals)
 
         # Double check that everything looks good - we shouldn't see any NaNs!
-        print(model.check_test_point())
+        print(BinaryModel.check_test_point())
         # Two-stage MAP: move only the astrometric parameters with the orbit
         # held at its seeded values, then release everything. Far more robust
         # than optimizing the full set from the grid-search start in one go.
         print(f"{'='*25}\nStarting MAP optimization\n{'='*25}")      
-        map_soln = model.test_point
-        map_soln = pmx.optimize(map_soln, vars=[Parallax,  PMRA, PMDec, dRA, dDec, logAstroJitter])
-        map_soln = pmx.optimize(map_soln)   # final joint stage, everything moves together
+        BinaryMapSolution = BinaryModel.test_point
+        BinaryMapSolution = pmx.optimize(BinaryMapSolution, vars=[Parallax,  PMRA, PMDec, dRA, dDec, logAstroJitter])
+        BinaryMapSolution = pmx.optimize(BinaryMapSolution)   # final joint stage, everything moves together
         print(f"{'='*25}\nFinished MAP optimization\n{'='*25}")
-            
-# Log-probability and scalar MAP values of the final model. In Single mode
-# this repeats the stage-1 printout above.
-print(model.logp(map_soln))
-for k, v in sorted(map_soln.items()):
-    if not k.endswith("__") and np.ndim(v) == 0:
-        print("  %-14s % .6g" % (k, float(v)))
 
-########################################################################
-########################################################################
+    print("""Finished Binary MAP""")
+    print(BinaryModel.logp(BinaryMapSolution))
+    for k, v in sorted(BinaryMapSolution.items()):
+        if not k.endswith("__") and np.ndim(v) == 0:
+            print("  %-14s % .6g" % (k, float(v)))
 
-# ----------------------------------------------------------------------
-# Figures at the MAP solution. PlotAstroAL shows the AL abscissa (or, with
-# OrbitKey, the isolated orbit signal) against time with residuals below;
-# PlotAstroSky shows the reconstructed sky motion, the orbit, and the
-# residuals of both models. Only the figures appended to the PDF at the
-# end are kept; SavePlot is off, so none is written as a png here.
-# ----------------------------------------------------------------------
-############ MAP ############
+    # The orbit-grid initialization comes first in the binary pages of the PDF
+    if GuessOrbit:
+        PdfFigures.append(OrbitGuessFig)
 
-SS_MAP_ALCentroidPlot = PlotAstroAL(AstroDataset, soln=map_soln, trace=None, outdir=ResultDirectory,
-                                    label="Single Star", ModelKey='w_SSModel')
-if FitBinary:
-    BS_MAP_ALCentroidPlot = PlotAstroAL(AstroDataset, soln=map_soln, trace=None, outdir=ResultDirectory,
-                                        label="Non Single Star", ModelKey='w_BSModel',
-                                        OrbitKey='w_orb')
+    # Variables in the trace plot, samples csv and corner plot, and the
+    # derived ones reported in the summary table only. Built to match the
+    # model actually fit -- pm.summary raises on a variable that is not in
+    # the trace.
+    BinaryVarNames = SingleVarNames + ["logPeriod", "loga0", "tperi", "ecc", "phase",
+                                       "omega_deg", "Omega_deg", "cosi"]
+    BinarySummaryOnlyVarNames = ["period", "period_years", "a0_mas", "a0_au", "incl_deg",
+                                 "A_TI", "B_TI", "F_TI", "G_TI",
+                                 # Companion masses: in the summary table only, not the trace or corner plots
+                                 "m_star", "m2_astro", "m2_astro_mjup"]
+    if FitRV:
+        BinaryVarNames += ["K_RV"] + (["RVTrend"] if RVTrendDegree > 0 else []) + ["RVOffset", "RVJitter"]
+        BinarySummaryOnlyVarNames += ["m2_spec", "m2_spec_mjup", "m2sini_mjup"]
 
-MAP_SkyPlot = PlotAstroSky(AstroDataset, soln=map_soln, trace=None, outdir=ResultDirectory,
-                           label="MAP")
+    BinaryTrace, BinaryLooText, BinarySummaryFigure, BinaryTraceFigure = SampleAndSummarise(
+        BinaryModel, BinaryMapSolution, BinaryModelName, BinaryVarNames, BinarySummaryOnlyVarNames)
 
-if FitBinary & FitRV:
-    InitialRVModel = PlotRVCurve(RVDict=RVDict, RV_GP=False,
-    		soln=map_soln, MakePlots=False, Title='MAP')
+    # The binary AL plots show the orbit signal on its own (OrbitKey)
+    PdfFigures += [
+        PlotAstroAL(AstroDataset, soln=None, trace=BinaryTrace, outdir=ResultDirectory,
+                    label="Non Single Star", ModelKey='w_BSModel', OrbitKey='w_orb',
+                    Title="Non Single Star MCMC\n" + BinaryLooText),
+        PlotAstroSky(AstroDataset, soln=None, trace=BinaryTrace, outdir=ResultDirectory,
+                     label=StarName, Title="{} MCMC Fit for {}\n{}".format(BinaryModelName, StarName, BinaryLooText)),
+        BinarySummaryFigure, BinaryTraceFigure]
 
-# ----------------------------------------------------------------------
-# NUTS sampling via pymc3_ext, started at the MAP solution. target_accept
-# is high because the orbital parameters are strongly correlated; raise
-# tune/draws for poorly constrained orbits.
-# ----------------------------------------------------------------------
-print(f"{'='*29}\nStarting Posterior Estimation\n{'='*29}")
-
-with model:
-	trace = pmx.sample(
-		tune=3000, # 3000
-		draws=1500, # 1500
-		start=map_soln,
-		cores=Nchains,
-		chains=Nchains,
-		initial_accept=0.85,
-		target_accept=0.95,
-	)
-print(datetime.datetime.now())
-print(f"{'='*29}\nFinished Posterior Estimation\n{'='*29}")
-
-
-# ----------------------------------------------------------------------
-# PSIS-LOO cross-validation (Vehtari, Gelman & Gabry 2017) from the
-# posterior: one value per likelihood term (astrometry, and the RVs when
-# they are fit) and, with more than one term, their sum. Every CCD
-# observation (and every RV) is one left-out point. elpd_loo is higher for
-# better out-of-sample prediction, and fits can only be compared on the same
-# data, e.g. the astrometry rows of a Single and a Binary fit of one star.
-# Points with Pareto k > 0.7 make that term's estimate unreliable.
-# The per-point values (elpd_loo_pointwise, space separated, in data order)
-# are saved so two fits of the same points can be compared with the paired
-# standard error, sqrt(N * var(elpd_i,Binary - elpd_i,Single)).
-# ----------------------------------------------------------------------
-with model:
-    InferenceData = az.from_pymc3(trace=trace, model=model)
-
-LooRows = []
-LooPointwise = []
-for ObservedName in InferenceData.log_likelihood.data_vars:
-    Loo = az.loo(InferenceData, var_name=ObservedName, pointwise=True)
-    # arviz renamed loo -> elpd_loo and loo_se -> se in later versions
-    LooPointwise.append(np.asarray(Loo["loo_i"]).ravel())
-    LooRows.append(dict(Term=ObservedName,
-                        elpd_loo=float(Loo["elpd_loo"] if "elpd_loo" in Loo else Loo["loo"]),
-                        elpd_loo_se=float(Loo["se"] if "se" in Loo else Loo["loo_se"]),
-                        p_loo=float(Loo["p_loo"]),
-                        n_points=len(LooPointwise[-1]),
-                        n_pareto_k_above_0p7=int(np.sum(np.asarray(Loo["pareto_k"]) > 0.7)),
-                        elpd_loo_pointwise=" ".join("{:.6f}".format(Value) for Value in LooPointwise[-1])))
-if len(LooRows) > 1:
-    # elpd_loo is a sum over points, so the joint value is the sum of the terms;
-    # its standard error is computed the way arviz does, from all points together
-    AllPointwise = np.concatenate(LooPointwise)
-    LooRows.append(dict(Term="Total",
-                        elpd_loo=float(np.sum(AllPointwise)),
-                        elpd_loo_se=float(np.sqrt(len(AllPointwise) * np.var(AllPointwise))),
-                        p_loo=float(sum(Row["p_loo"] for Row in LooRows)),
-                        n_points=len(AllPointwise),
-                        n_pareto_k_above_0p7=int(sum(Row["n_pareto_k_above_0p7"] for Row in LooRows)),
-                        elpd_loo_pointwise=" ".join("{:.6f}".format(Value) for Value in AllPointwise)))
-LooTable = pd.DataFrame(LooRows)
-LooTable.to_csv(os.path.join(ResultDirectory, 'LOO_{}.csv'.format(RunName)), index=False)
-print(f"{'='*16}\nPSIS-LOO results\n{'='*16}")
-print(LooTable.drop(columns="elpd_loo_pointwise").to_string(index=False))
-
-# One line per term for the MCMC figure titles and the summary table
-LooText = "\n".join("{} elpd_loo = {:.1f} ± {:.1f}{}".format(
-    Row["Term"], Row["elpd_loo"], Row["elpd_loo_se"],
-    ", {} pts Pareto k > 0.7".format(Row["n_pareto_k_above_0p7"]) if Row["n_pareto_k_above_0p7"] else "")
-    for Row in LooRows)
-
-
-
-############ MCMC ############
-
-# The LOO values belong to the model that was sampled: the single-star one
-# in Single mode, otherwise the binary one
-SS_MCMC_ALCentroidPlot = PlotAstroAL(AstroDataset, soln=None, trace=trace, outdir=ResultDirectory,
-                                     label="Single Star", ModelKey='w_SSModel',
-                                     Title=None if FitBinary else "Single Star MCMC\n" + LooText)
-if FitBinary:
-    BS_MCMC_ALCentroidPlot = PlotAstroAL(AstroDataset, soln=None, trace=trace, outdir=ResultDirectory,
-                                         label="Non Single Star", ModelKey='w_BSModel',
-                                         OrbitKey='w_orb', Title="Non Single Star MCMC\n" + LooText)
-
-MCMC_SkyPlot = PlotAstroSky(AstroDataset, soln=None, trace=trace, outdir=ResultDirectory,
-                            label=StarName, Title="MCMC Fit for {}\n{}".format(StarName, LooText))
-
-
-########################################################################
-# Parameters reported in the summary table, csv outputs, trace plot and
-# corner plot. Built to match the model actually fit -- pm.summary raises
-# on a variable that is not in the trace.
-var_names = ['PMRA', 'PMDec', 'dRA', 'dDec', 'logAstroJitter', 'Parallax']
-
-if FitBinary:
-    var_names.append("logPeriod")
-    var_names.append("loga0")    
-    var_names.append("tperi")    
-    var_names.append("ecc")    
-    var_names.append("phase")     
-    var_names.append("omega_deg")  
-    var_names.append("Omega_deg")    
-    var_names.append("cosi")    
-
-
-if FitRV:
-    var_names.append("K_RV")
-    if RVTrendDegree > 0: var_names.append("RVTrend")
-    var_names.append("RVOffset")
-    var_names.append("RVJitter")    
-    
-########################################################################
-
-with model:
-	TracePlot = pm.traceplot(trace, var_names=var_names)
-	TraceFigure = TracePlot[0][0].get_figure()
-	TraceFigure.savefig(os.path.join(ResultDirectory, 'TraceFigure.png'))
-	samples = pm.trace_to_dataframe(trace, varnames=var_names)
-     
-samples.to_csv(os.path.join(ResultDirectory, 'MCMC_Samples.csv'), index=False)
-
-print(f"{'='*29}\nFinished Saving Trace Results\n{'='*29}")
-
-########## Corner Plot #################
-
-MCMCColumns = np.array(var_names)
-try:
-    CornerPlot = corner.corner(samples, quantiles=[0.16, 0.5, 0.84],
-            show_titles=True, title_kwargs={"fontsize": 12}, use_math_text=True)
-    CornerPlot.savefig(os.path.join(ResultDirectory, 'CornerPlot.png'), dpi=360)
-    print(f"{'='*27}\nFinished Saving Corner Plot\n{'='*27}")
-except Exception as e:
-    print(e)
-    print("Could not save corner plot")
-
-
-########################################################################
-if FitBinary:
-    var_names.append("period")
-    var_names.append("period_years") 
-    var_names.append("a0_mas")     
-    var_names.append("a0_au")         
-    var_names.append("incl_deg")  
-    var_names.append("A_TI")  
-    var_names.append("B_TI")  
-    var_names.append("F_TI")  
-    var_names.append("G_TI")      
-    # Companion masses: in the summary table only, not the trace or corner plots
-    var_names.append("m_star")
-    var_names.append("m2_astro")
-    var_names.append("m2_astro_mjup")
-
-if FitRV:
-    var_names.append("m2_spec")
-    var_names.append("m2_spec_mjup")
-    var_names.append("m2sini_mjup")
-    
-########################################################################
-with model:
-	df = pm.summary(
-		trace, var_names=var_names, stat_funcs = {"median":np.median}
-	)
-
-df.reset_index(inplace=True)
-df = df.rename(columns={'index': 'Parameter'})
-
-# Render the summary DataFrame as a table figure, for the PDF and a png.
-TracesSummary, ax = plt.subplots(figsize=(12,8))
-ax.axis('tight')
-ax.axis('off')
-ax.set_title('Summary from {} chains\n{}'.format(trace.nchains, LooText))
-the_table = ax.table(cellText=df.values, colLabels=df.columns, loc='center')
-the_table.auto_set_font_size(False)
-
-df.to_csv(os.path.join(ResultDirectory, 'ChainSummary_{}.csv'.format(RunName)), index=False)
-
-
-
-
-
-########################################################################
-########################################################################
-
-if FitBinary & FitRV:
-    MCMCPosterior = PlotRVCurve(RVDict=RVDict, RV_GP=False,
-    		trace=trace, MakePlots=False, Title='MCMC\n' + LooText, NPlanets=1)
-    MCMCPhaseFoldedRV = PlotPhaseFoldedRV_MCMC(RVDict=RVDict, RV_GP=False,
-    		trace=trace, MakePlots=False, NPlanets=1)
-    
+    if FitRV:
+        PdfFigures.append(PlotRVCurve(RVDict=RVDict, RV_GP=False,
+                                      trace=BinaryTrace, MakePlots=False, Title='MCMC\n' + BinaryLooText, NPlanets=1))
+        # One phase-folded page per planet
+        PdfFigures += list(PlotPhaseFoldedRV_MCMC(RVDict=RVDict, RV_GP=False,
+                                                  trace=BinaryTrace, MakePlots=False, NPlanets=1))
 
 ########################################################################
 ########################################################################
 # ----------------------------------------------------------------------
-# Collect the figures into one multi-page PDF, in this order: orbit
-# initialization, initial RV model, MAP AL plot, MAP sky plot, MCMC AL
-# plot, MCMC sky plot, summary table, trace plot, RV posterior, phase-folded
-# RVs (one page per planet). The AL
-# plot kept is the single-star one in Single mode and the orbit-isolated
-# binary one otherwise.
+# One multi-page PDF with every model's pages, in the order fitted:
+# for each model the MCMC along-scan and sky plots, the summary table and
+# the trace plot; the binary pages start with the orbit-grid
+# initialization and end with the RV posterior and phase-folded RVs when
+# RVs are fit. The MAP solutions only start the sampler and are not
+# plotted.
 # ----------------------------------------------------------------------
 pp = PdfPages(os.path.join(ResultDirectory, 'Plots_{}.pdf'.format(RunName)))
-
-if FitBinary & GuessOrbit: 
-    pp.savefig(OrbitGuessFig)
-
-if FitBinary & FitRV:     
-    pp.savefig(InitialRVModel)
-
-if not FitBinary: pp.savefig(SS_MAP_ALCentroidPlot)
-else: pp.savefig(BS_MAP_ALCentroidPlot)
-pp.savefig(MAP_SkyPlot)    
-
-if not FitBinary: pp.savefig(SS_MCMC_ALCentroidPlot)
-else: pp.savefig(BS_MCMC_ALCentroidPlot)
-pp.savefig(MCMC_SkyPlot)    
-
-# pp.savefig(OnSkyFigure)
-pp.savefig(TracesSummary)
-pp.savefig(TraceFigure)
-
-if FitBinary & FitRV: 
-    pp.savefig(MCMCPosterior)
-    for PhaseFoldedFigure in MCMCPhaseFoldedRV:
-        pp.savefig(PhaseFoldedFigure)
-
+for Figure in PdfFigures:
+    pp.savefig(Figure)
 pp.close()
 print(f"{'='*9}\nAll Done!\n{'='*9}")
-
-########################################################################
-########################################################################
-
-
-

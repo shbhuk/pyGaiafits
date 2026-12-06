@@ -666,7 +666,7 @@ def BinSkyByEpoch(t, RA, Dec, wErr, EpochID):
 
 def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
                  EpochKey='transit_id', NDraws=40, SavePlot=False,
-                 MakePlots=False, Title=None):
+                 MakePlots=False, Title=None, ModelSuffix='SS', ModelLabel='Single Star'):
     """
     Four panels: motion on the sky, single-star AL residuals, astrometric
     orbit, binary-star AL residuals. Drops to 1x2 when w_BSModel is absent.
@@ -701,6 +701,13 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         in the orbit panel. Applies to a trace only. The draws are chosen
         with np.random.choice and are not seeded, so the faint curves
         differ between runs on the same trace.
+    ModelSuffix, ModelLabel : str, optional
+        For a result without an orbit, the model whose track and residuals
+        are drawn: the keys RA_model_<ModelSuffix>, Dec_model_<ModelSuffix>,
+        RA_data_<ModelSuffix>, Dec_data_<ModelSuffix> and
+        w_<ModelSuffix>Model, labelled ModelLabel. Default 'SS' and
+        'Single Star'; 'Accel' and 'Acceleration' for the acceleration
+        model. A binary result always uses the single-star keys.
 
     Returns
     -------
@@ -745,9 +752,12 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
     # Only the medians are needed here: the sky panels draw curves and
     # points rather than shaded bands, so the percentile edges that
     # GetModel returns for a trace are discarded.
-    RA_SS, _, _ = GetModel('RA_model_SS', soln, trace)
-    Dec_SS, _, _ = GetModel('Dec_model_SS', soln, trace)
-    w_SS, _, _ = GetModel('w_SSModel', soln, trace)
+    # A binary result's own 5-parameter part is always under the SS keys
+    if HasBinary:
+        ModelSuffix, ModelLabel = 'SS', 'Single Star'
+    RA_SS, _, _ = GetModel('RA_model_' + ModelSuffix, soln, trace)
+    Dec_SS, _, _ = GetModel('Dec_model_' + ModelSuffix, soln, trace)
+    w_SS, _, _ = GetModel('w_' + ModelSuffix + 'Model', soln, trace)
  
     if HasBinary:
         RA_BS, _, _ = GetModel('RA_model_BS', soln, trace)
@@ -759,8 +769,8 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         w_BS, _, _ = GetModel('w_BSModel', soln, trace)
         fig, axes = plt.subplots(2, 2, figsize=(13, 10))
     else:
-        RAd, _, _ = GetModel('RA_data_SS', soln, trace)
-        Decd, _, _ = GetModel('Dec_data_SS', soln, trace)
+        RAd, _, _ = GetModel('RA_data_' + ModelSuffix, soln, trace)
+        Decd, _, _ = GetModel('Dec_data_' + ModelSuffix, soln, trace)
         fig, axes = plt.subplots(1, 2, figsize=(13, 5))
         axes = np.array([axes])
  
@@ -770,7 +780,7 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         RAb, Decb = BinSkyByEpoch(t, RAd, Decd, wErr, EpochID)
         Ax.plot(RAb, Decb, 'ok', ms=4, zorder=5,
                 label="{} epochs, weighted mean".format(len(RAb)))
-    Ax.plot(RA_SS[Order], Dec_SS[Order], '-r', lw=1.2, label="Single Star Model")
+    Ax.plot(RA_SS[Order], Dec_SS[Order], '-r', lw=1.2, label="{} Model".format(ModelLabel))
     if HasBinary:
         Ax.plot(RA_BS[Order], Dec_BS[Order], '-b', lw=1.2, label="Binary Star Model")
     Ax.set_xlabel(r"$\Delta\alpha\cos(\delta)$ [mas]")
@@ -779,7 +789,7 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
     Ax.invert_xaxis()
     Ax.legend(loc='best', fontsize=10)
  
-    ResidPanel(axes[0, 1], wObs - w_SS, "Single star model AL residuals")
+    ResidPanel(axes[0, 1], wObs - w_SS, "{} model AL residuals".format(ModelLabel))
  
     if HasBinary:
         Ax = axes[1, 0]
