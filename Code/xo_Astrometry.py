@@ -34,8 +34,10 @@ with Accel left out of every mode when ``DontRunAccel = True``. The models:
 ``Binary``
     Single plus a photocentre orbit in Campbell elements (P, a0, e,
     omega, Omega, i, T_peri), with the Thiele-Innes constants (A, B, F, G)
-    recorded as derived quantities. By default the orbit is seeded from the
-    Thiele-Innes grid search in ``xo_utils.scan_orbit_init``.
+    recorded as derived quantities. The priors are broad defaults, or those
+    given in the config. By default the sampler starts from the
+    Thiele-Innes grid search in ``xo_utils.scan_orbit_init``, which sets
+    only the starting values, not the priors.
 ``BinaryRV`` (``--Analysis Binary+RV``)
     Binary plus a joint RV model sharing (P, T_peri, e, omega) with the
     astrometric orbit. The RV semi-amplitude is by default derived from 
@@ -145,11 +147,14 @@ Inputs
         rvtrenddegree = 1
 
         [Planet]
-        # Optional, only used with --GuessOrbit False. For each parameter
+        # Optional, used with or without --GuessOrbit. For each parameter
         # <x>: <x>_priortype = Normal or Uniform; <x>_1, <x>_2 = mean and sd
         # (Normal) or lower and upper bound (Uniform); <x>_testval = None
-        # (the mean, or the middle of the range) or a starting value.
-        # Parameters left out keep the broad default priors.
+        # or a starting value. The start is <x>_testval when it is a number
+        # (it wins over the orbit-grid guess), else the orbit-grid guess
+        # (GuessOrbit True), else the mean or the middle of the range.
+        # Parameters left out keep the broad default priors (listed,
+        # commented out, in Data/Gaia4/Gaia4_config.txt).
         #   pl_orbper   period (days)
         #   pl_orba0    photocentre semi-major axis (mas)      [not an archive label]
         #   pl_orbincl  inclination (deg)
@@ -347,8 +352,9 @@ def SingleStarAstrometry(Data, dt, dRA, dDec, PMRA, PMDec, Parallax, RadialVeloc
 #   DontRunAccel : True never fits the acceleration model, whatever
 #                --Analysis asks for; False fits it for Accel, Binary and
 #                Binary+RV.
-#   GuessOrbit : seed the orbit from scan_orbit_init's Thiele-Innes grid
-#                search instead of broad uninformative priors.
+#   GuessOrbit : start the sampler from scan_orbit_init's Thiele-Innes grid
+#                search (True) or from default starting values (False). The
+#                priors are the same either way.
 #   Nchains    : parallel NUTS chains, also the number of cores used.
 #   DeriveKfromA0 : True derives the RV semi-amplitude from the astrometric
 #                photocentre amplitude, so one orbit fits both datasets.
@@ -364,7 +370,7 @@ RunName = 'TestBinaryFit'
 FitAccel = True
 FitBinary = True
 FitRV = False
-DontRunAccel = False
+DontRunAccel = True
 
 GuessOrbit = True
 DeriveKfromA0 = True
@@ -381,7 +387,7 @@ parser.add_argument("--StarName", required=False, type=str, default=None, help="
 parser.add_argument("--RunName", required=False, type=str, default=None, help="RunName")
 parser.add_argument("--Analysis", choices=["Single", "Accel", "Binary", "Binary+RV"], default=None)
 parser.add_argument("--GuessOrbit", choices=["True", "False"], default=None,
-	help="Seed the orbit from the Thiele-Innes grid search (True) or use broad priors (False)")
+	help="Start the orbit from the Thiele-Innes grid search (True) or from default values (False); the priors are the same either way")
 parser.add_argument("--DeriveKfromA0", choices=["True", "False"], default=None,
 	help="Derive the RV semi-amplitude from a0 (True) or sample it independently (False)")
 args = vars(parser.parse_args())
@@ -474,7 +480,32 @@ if FitRV:
 		sys.exit("rvtrenddegree must be 0, 1 or 2, not {}".format(RVTrendDegree))
 
 
-def ConfigPrior(Label, Lower=None, Upper=None):
+def PriorStartValue(GuessValue, Lower, Upper, DefaultValue, Label):
+    """
+    Starting value (testval) for one prior: the orbit-grid guess when there
+    is one, else DefaultValue. A guess outside the prior's support is moved
+    just inside it (1e-6 of the range from the edge), because a start on or
+    beyond a bound has zero prior probability. Lower or Upper None means
+    unbounded on that side. For a prior uniform in a log, pass the logs.
+
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 7
+    """
+    if GuessValue is None:
+        return DefaultValue
+    StartValue = GuessValue
+    if (Lower is not None) and (Upper is not None):
+        Margin = 1e-6 * (Upper - Lower)
+        StartValue = min(max(StartValue, Lower + Margin), Upper - Margin)
+    elif Lower is not None:
+        StartValue = max(StartValue, Lower + 1e-6 * max(abs(Lower), 1.0))
+    elif Upper is not None:
+        StartValue = min(StartValue, Upper - 1e-6 * max(abs(Upper), 1.0))
+    if StartValue != GuessValue:
+        print("Start for {}: orbit-grid guess {:.6g} is outside the prior; moved to {:.6g}".format(Label, GuessValue, StartValue))
+    return StartValue
+
+
+def ConfigPrior(Label, Lower=None, Upper=None, GuessTestval=None, IsAngleDeg=False):
     """
     Prior for one binary parameter from the [Planet] section of the config,
     to be called inside a pm.Model. For a parameter <x> the section holds
@@ -484,12 +515,17 @@ def ConfigPrior(Label, Lower=None, Upper=None):
         <x>_2 = sd (Normal) or upper bound (Uniform)
         <x>_testval = None, or a starting value
 
-    With <x>_testval None (or absent) the start is the Normal mean or the
-    middle of the Uniform range. Lower and Upper bound a Normal prior to the
-    physical range (e.g. 0 to 1 for the eccentricity). Returns the PyMC3
-    variable, named <x>, or None when <x>_priortype is not in the config.
+    The starting value is, in order: <x>_testval when it is a number; else
+    GuessTestval (the orbit-grid guess, in the units of <x>, moved inside
+    the prior's support if needed); else the Normal mean or the middle of
+    the Uniform range. For an angle (IsAngleDeg True) the guess is first
+    wrapped by multiples of 360 deg to within 180 deg of the prior's centre,
+    so e.g. a guess of 350 deg starts at -10 deg in a -180 to 180 deg prior.
+    Lower and Upper bound a Normal prior to the physical range (e.g. 0 to 1
+    for the eccentricity). Returns the PyMC3 variable, named <x>, or None
+    when <x>_priortype is not in the config.
 
-    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 3
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 7
     """
     if not TargetConfig.has_option('Planet', Label + '_priortype'):
         return None
@@ -497,15 +533,24 @@ def ConfigPrior(Label, Lower=None, Upper=None):
     Value1 = float(TargetConfig['Planet'][Label + '_1'])
     Value2 = float(TargetConfig['Planet'][Label + '_2'])
     TestvalString = TargetConfig['Planet'].get(Label + '_testval', 'None').strip()
+    if IsAngleDeg and (GuessTestval is not None):
+        PriorCentreDeg = Value1 if PriorType == 'Normal' else 0.5 * (Value1 + Value2)
+        GuessTestval = PriorCentreDeg + ((GuessTestval - PriorCentreDeg + 180.0) % 360.0 - 180.0)
 
     if PriorType == 'Normal':
-        Testval = Value1 if TestvalString == 'None' else float(TestvalString)
+        if TestvalString != 'None':
+            Testval = float(TestvalString)
+        else:
+            Testval = PriorStartValue(GuessTestval, Lower, Upper, Value1, Label)
         print("Prior {}: Normal(mu={}, sd={}), testval {}".format(Label, Value1, Value2, Testval))
         if Lower is None and Upper is None:
             return pm.Normal(Label, mu=Value1, sd=Value2, testval=Testval)
         return pm.Bound(pm.Normal, lower=Lower, upper=Upper)(Label, mu=Value1, sd=Value2, testval=Testval)
     elif PriorType == 'Uniform':
-        Testval = 0.5 * (Value1 + Value2) if TestvalString == 'None' else float(TestvalString)
+        if TestvalString != 'None':
+            Testval = float(TestvalString)
+        else:
+            Testval = PriorStartValue(GuessTestval, Value1, Value2, 0.5 * (Value1 + Value2), Label)
         print("Prior {}: Uniform({}, {}), testval {}".format(Label, Value1, Value2, Testval))
         return pm.Uniform(Label, lower=Value1, upper=Value2, testval=Testval)
     sys.exit("{}_priortype must be Normal or Uniform, not {}".format(Label, PriorType))
@@ -536,12 +581,13 @@ ParallaxFactorRA = AstroDataset['ParallaxFactorAl'].values * np.sin(Theta) + Ast
 ParallaxFactorDec = AstroDataset['ParallaxFactorAl'].values * np.cos(Theta) - AstroDataset['ParallaxFactorAc'].values * np.sin(Theta)    
 
 # Thiele-Innes grid search over trial periods, eccentricities and
-# periastron times. Returns starting Campbell elements (P_days, a0, e,
-# omega, Omega, cosi, phase) and a diagnostic figure for the PDF.
-# P_min=None / P_max=None select its defaults: 10 days and twice the
-# observing baseline.
+# periastron times. Returns Campbell elements (P_days, a0, e, omega, Omega,
+# cosi, phase) and a diagnostic figure for the PDF. They are used only as
+# the sampler's starting point, never in the priors, so the data are not
+# used twice. P_min=None / P_max=None select its defaults: 10 days and
+# twice the observing baseline.
 if FitBinary & GuessOrbit:
-    InitBinaryOrbitPriors, OrbitGuessFig  = scan_orbit_init(data=AstroDataset, map_soln=None, P_min=None, P_max=None , oversample=10.0, top_k=5, MakePlot=True)
+    OrbitGuess, OrbitGuessFig  = scan_orbit_init(data=AstroDataset, map_soln=None, P_min=None, P_max=None , oversample=10.0, top_k=5, MakePlot=True)
 
 ########################################################################
 ########################################################################
@@ -977,98 +1023,116 @@ if FitBinary:
         # LogMp = pm.Uniform('LogMp', lower=np.log(1e-3), upper=np.log(1e3), testval=np.log(1)) # solar masses
         # Mp = pm.Deterministic('Mp', tt.exp(LogMp))
         
-        # Binary Modelling 
-        # Unseeded priors. Each parameter given in the [Planet] section of the
-        # config (NASA Exoplanet Archive labels and units, see ConfigPrior)
-        # is sampled in those units; any parameter not given keeps the broad
+        # Binary Modelling
+        # Priors. Each parameter given in the [Planet] section of the config
+        # (NASA Exoplanet Archive labels and units, see ConfigPrior) is
+        # sampled in those units; any parameter not given keeps the broad
         # default prior. The model's own variables (logPeriod, loga0, cosi,
-        # ecs, Omega, phase) then follow from them.
-        if not GuessOrbit:
-            # Period (days)
-            OrbitalPeriodDays = ConfigPrior('pl_orbper', Lower=0)
-            if OrbitalPeriodDays is None:
-                logPeriod = pm.Uniform('logPeriod', lower=np.log(10/365.25), upper=np.log(1e4/365.25), testval=np.log(1e3/365.25)) # years
-            else:
-                logPeriod = pm.Deterministic('logPeriod', tt.log(OrbitalPeriodDays / 365.25))
+        # ecs, Omega, phase) then follow from them. The priors are the same
+        # with or without GuessOrbit; GuessOrbit only sets the starting
+        # values, from the orbit-grid guess converted to each parameter's
+        # units (ConfigPrior and PriorStartValue move a guess outside a
+        # prior's support just inside it).
+        if GuessOrbit:
+            GuessPeriodDays = OrbitGuess['P_days']
+            GuessPhotocentreSemiMajorAxisMas = OrbitGuess['a0']
+            GuessCosInclination = OrbitGuess['cosi']
+            GuessEccentricity = OrbitGuess['e']
+            # The grid returns the sampled omega and Omega; the config's
+            # pl_orblper and pl_orblan are the reported omega_deg and
+            # Omega_deg, 180 deg from them
+            GuessSampledOmega = OrbitGuess['omega']
+            GuessSampledBigOmega = OrbitGuess['Omega']
+            GuessPhase = OrbitGuess['phase']    # rad
+        else:
+            GuessPeriodDays = GuessPhotocentreSemiMajorAxisMas = GuessCosInclination = None
+            GuessEccentricity = GuessSampledOmega = GuessSampledBigOmega = GuessPhase = None
 
-            # Photocentre semi-major axis a0 (mas); not an archive label
-            PhotocentreSemiMajorAxisMas = ConfigPrior('pl_orba0', Lower=0)
-            if PhotocentreSemiMajorAxisMas is None:
-                loga0 = pm.Uniform('loga0', lower=np.log(1e-5), upper=np.log(1000), testval=np.log(1e2)) # mas
-            else:
-                loga0 = pm.Deterministic('loga0', tt.log(PhotocentreSemiMajorAxisMas))
+        # Period (days)
+        OrbitalPeriodDays = ConfigPrior('pl_orbper', Lower=0, GuessTestval=GuessPeriodDays)
+        if OrbitalPeriodDays is None:
+            LogPeriodRangeYears = (np.log(10.0/365.25), np.log(1e4/365.25))
+            logPeriod = pm.Uniform('logPeriod', lower=LogPeriodRangeYears[0], upper=LogPeriodRangeYears[1],
+                                   testval=PriorStartValue(None if GuessPeriodDays is None else np.log(GuessPeriodDays/365.25),
+                                                           *LogPeriodRangeYears, np.log(1e3/365.25), 'logPeriod')) # years
+        else:
+            logPeriod = pm.Deterministic('logPeriod', tt.log(OrbitalPeriodDays / 365.25))
 
-            # Inclination (deg)
-            InclinationDeg = ConfigPrior('pl_orbincl', Lower=0, Upper=180)
-            if InclinationDeg is None:
-                cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=0) 
-            else:
-                cosi = pm.Deterministic('cosi', tt.cos(InclinationDeg * np.pi / 180.0))
+        # Photocentre semi-major axis a0 (mas); not an archive label
+        PhotocentreSemiMajorAxisMas = ConfigPrior('pl_orba0', Lower=0, GuessTestval=GuessPhotocentreSemiMajorAxisMas)
+        if PhotocentreSemiMajorAxisMas is None:
+            LogPhotocentreRangeMas = (np.log(1e-5), np.log(1000.0))
+            loga0 = pm.Uniform('loga0', lower=LogPhotocentreRangeMas[0], upper=LogPhotocentreRangeMas[1],
+                               testval=PriorStartValue(None if GuessPhotocentreSemiMajorAxisMas is None else np.log(GuessPhotocentreSemiMajorAxisMas),
+                                                       *LogPhotocentreRangeMas, np.log(1e2), 'loga0')) # mas
+        else:
+            loga0 = pm.Deterministic('loga0', tt.log(PhotocentreSemiMajorAxisMas))
 
-            # Eccentricity and argument of periastron (small omega, deg). pl_orblper is the
-            # photocentre's omega, i.e. the reported omega_deg; the sampled
-            # omega is 180 deg from it (see the sign note at the RV model).
-            if (TargetConfig.get('Planet', 'pl_orbeccen_priortype', fallback='').strip() == 'Uniform'
-                    and float(TargetConfig['Planet']['pl_orbeccen_2']) > MaxEccentricity):
-                sys.exit("pl_orbeccen_2 must be <= MaxEccentricity = {}".format(MaxEccentricity))
-            Eccentricity = ConfigPrior('pl_orbeccen', Lower=0, Upper=MaxEccentricity)
-            ArgumentOfPeriastronDeg = ConfigPrior('pl_orblper')
-            if (Eccentricity is None) and (ArgumentOfPeriastronDeg is None):
-                # sqrt(e/MaxEccentricity)*cos(omega), sqrt(e/MaxEccentricity)*sin(omega)
+        # Inclination (deg)
+        InclinationDeg = ConfigPrior('pl_orbincl', Lower=0, Upper=180,
+                                     GuessTestval=None if GuessCosInclination is None else np.degrees(np.arccos(GuessCosInclination)))
+        if InclinationDeg is None:
+            cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=PriorStartValue(GuessCosInclination, -1.0, 1.0, 0.0, 'cos i'))
+        else:
+            cosi = pm.Deterministic('cosi', tt.cos(InclinationDeg * np.pi / 180.0))
+
+        # Eccentricity and argument of periastron (small omega, deg). pl_orblper is the
+        # photocentre's omega, i.e. the reported omega_deg; the sampled
+        # omega is 180 deg from it (see the sign note at the RV model).
+        if (TargetConfig.get('Planet', 'pl_orbeccen_priortype', fallback='').strip() == 'Uniform'
+                and float(TargetConfig['Planet']['pl_orbeccen_2']) > MaxEccentricity):
+            sys.exit("pl_orbeccen_2 must be <= MaxEccentricity = {}".format(MaxEccentricity))
+        Eccentricity = ConfigPrior('pl_orbeccen', Lower=0, Upper=MaxEccentricity, GuessTestval=GuessEccentricity)
+        ArgumentOfPeriastronDeg = ConfigPrior('pl_orblper', IsAngleDeg=True,
+                                              GuessTestval=None if GuessSampledOmega is None else np.degrees(GuessSampledOmega) + 180.0)
+        if (Eccentricity is None) and (ArgumentOfPeriastronDeg is None):
+            # sqrt(e/MaxEccentricity)*cos(omega), sqrt(e/MaxEccentricity)*sin(omega).
+            # A circular guess is nudged to |ecs| = 0.05 so the sampler does
+            # not start at the disk centre, where omega is undefined, and a
+            # guess at or above MaxEccentricity is pulled inside the disk.
+            if GuessEccentricity is None:
                 ecs = pmx.UnitDisk("ecs", testval=np.array([0.5, 0.5]))
             else:
-                # Defaults for the one not given match the unit disk: uniform e and omega
-                if Eccentricity is None:
-                    Eccentricity = pm.Uniform('pl_orbeccen', lower=0., upper=MaxEccentricity, testval=0.5)
-                if ArgumentOfPeriastronDeg is None:
-                    SampledOmega = pmx.Angle("omega_sampled", testval=45*np.pi/180)
-                else:
-                    SampledOmega = ArgumentOfPeriastronDeg * np.pi / 180.0 - np.pi
-                ecs = pm.Deterministic("ecs", tt.sqrt(Eccentricity / MaxEccentricity) * tt.stack([tt.cos(SampledOmega), tt.sin(SampledOmega)]))
-
-            # Longitude of the ascending node (big Omega, deg); not an archive label. As for
-            # omega, pl_orblan is the reported Omega_deg, 180 deg from the sampled Omega.
-            LongitudeOfAscendingNodeDeg = ConfigPrior('pl_orblan')
-            if LongitudeOfAscendingNodeDeg is None:
-                Omega = pmx.Angle("Omega", testval=60*np.pi/180)
-            else:
-                Omega = pm.Deterministic("Omega", LongitudeOfAscendingNodeDeg * np.pi / 180.0 - np.pi)
-
-            # Periastron timing: either the time of periastron (BJD_TDB) or the
-            # phase (deg), not both. tperi = period_years * phase / (2 pi), in
-            # years since J2017.5, so phase is 360 deg times the fraction of a
-            # period from J2017.5 to periastron.
-            TimeOfPeriastronBJD = ConfigPrior('pl_orbtper')
-            PhaseDeg = ConfigPrior('pl_orbphase')
-            if (TimeOfPeriastronBJD is not None) and (PhaseDeg is not None):
-                sys.exit("Give a prior on pl_orbtper or pl_orbphase, not both")
-            if TimeOfPeriastronBJD is not None:
-                phase = pm.Deterministic("phase", 2.0 * np.pi * ((TimeOfPeriastronBJD - JD_REF_DR4) / 365.25) / tt.exp(logPeriod))
-            elif PhaseDeg is not None:
-                phase = pm.Deterministic("phase", PhaseDeg * np.pi / 180.0)
-            else:
-                phase = pmx.Angle("phase", testval=60*np.pi/180)
-        
-        # Seeded priors. logPeriod is Normal in log-years with sd 0.7
-        # (roughly a factor of 2 in P); loga0 is Normal in log-mas with
-        # sd 2.0, i.e. essentially only a starting point.
+                GuessEcsRadius = min(np.sqrt(GuessEccentricity / MaxEccentricity), 0.99) if GuessEccentricity > 0 else 0.05
+                ecs = pmx.UnitDisk("ecs", testval=np.array(
+                    [GuessEcsRadius * np.cos(GuessSampledOmega), GuessEcsRadius * np.sin(GuessSampledOmega)]))
         else:
-            logPeriod = pm.Normal('logPeriod', mu=np.log(InitBinaryOrbitPriors['P_days']/365.25), sd=0.7, 
-                                  testval=np.log(InitBinaryOrbitPriors['P_days']/365.25)) # years
-            loga0 = pm.Normal("loga0", mu=np.log(InitBinaryOrbitPriors["a0"]), sd=2.0,
-                          testval=np.log(InitBinaryOrbitPriors["a0"]))
-            cosi = pm.Uniform('cosi', lower=-1., upper=1., testval=InitBinaryOrbitPriors['cosi']) 
-            # ecs = sqrt(e/MaxEccentricity) * (cos omega, sin omega). A circular grid
-            # solution is nudged to |ecs| = 0.05 so the sampler does not
-            # start at the disk centre, where omega is undefined, and a
-            # start at or above MaxEccentricity is pulled inside the disk.
-            se = min(np.sqrt(InitBinaryOrbitPriors["e"] / MaxEccentricity), 0.99) if InitBinaryOrbitPriors["e"] > 0 else 0.05
-            ecs = pmx.UnitDisk("ecs", testval=np.array(
-                [se * np.cos(InitBinaryOrbitPriors["omega"]), se * np.sin(InitBinaryOrbitPriors["omega"])]))
-            Omega = pmx.Angle("Omega", testval=InitBinaryOrbitPriors["Omega"])
-            phase = pmx.Angle("phase", testval=InitBinaryOrbitPriors["phase"])
-    
-        
+            # Defaults for the one not given match the unit disk: uniform e and omega
+            if Eccentricity is None:
+                Eccentricity = pm.Uniform('pl_orbeccen', lower=0., upper=MaxEccentricity,
+                                          testval=PriorStartValue(GuessEccentricity, 0.0, MaxEccentricity, 0.5, 'Eccentricity'))
+            if ArgumentOfPeriastronDeg is None:
+                SampledOmega = pmx.Angle("omega_sampled", testval=GuessSampledOmega if GuessSampledOmega is not None else 45*np.pi/180)
+            else:
+                SampledOmega = ArgumentOfPeriastronDeg * np.pi / 180.0 - np.pi
+            ecs = pm.Deterministic("ecs", tt.sqrt(Eccentricity / MaxEccentricity) * tt.stack([tt.cos(SampledOmega), tt.sin(SampledOmega)]))
+
+        # Longitude of the ascending node (big Omega, deg); not an archive label. As for
+        # omega, pl_orblan is the reported Omega_deg, 180 deg from the sampled Omega.
+        LongitudeOfAscendingNodeDeg = ConfigPrior('pl_orblan', IsAngleDeg=True,
+                                                  GuessTestval=None if GuessSampledBigOmega is None else np.degrees(GuessSampledBigOmega) + 180.0)
+        if LongitudeOfAscendingNodeDeg is None:
+            Omega = pmx.Angle("Omega", testval=GuessSampledBigOmega if GuessSampledBigOmega is not None else 60*np.pi/180)
+        else:
+            Omega = pm.Deterministic("Omega", LongitudeOfAscendingNodeDeg * np.pi / 180.0 - np.pi)
+
+        # Periastron timing: either the time of periastron (BJD_TDB) or the
+        # phase (deg), not both. tperi = period_years * phase / (2 pi), in
+        # years since J2017.5, so phase is 360 deg times the fraction of a
+        # period from J2017.5 to periastron.
+        TimeOfPeriastronBJD = ConfigPrior('pl_orbtper',
+                                          GuessTestval=None if GuessPhase is None else JD_REF_DR4 + GuessPhase / (2.0 * np.pi) * GuessPeriodDays)
+        PhaseDeg = ConfigPrior('pl_orbphase', IsAngleDeg=True, GuessTestval=None if GuessPhase is None else np.degrees(GuessPhase))
+        if (TimeOfPeriastronBJD is not None) and (PhaseDeg is not None):
+            sys.exit("Give a prior on pl_orbtper or pl_orbphase, not both")
+        if TimeOfPeriastronBJD is not None:
+            phase = pm.Deterministic("phase", 2.0 * np.pi * ((TimeOfPeriastronBJD - JD_REF_DR4) / 365.25) / tt.exp(logPeriod))
+        elif PhaseDeg is not None:
+            phase = pm.Deterministic("phase", PhaseDeg * np.pi / 180.0)
+        else:
+            phase = pmx.Angle("phase", testval=GuessPhase if GuessPhase is not None else 60*np.pi/180)
+
+
         # Derived Campbell elements. ecc = MaxEccentricity * |ecs|^2 and
         # omega = atan2(ecs_y, ecs_x); sampling in the unit disk avoids the
         # e-omega degeneracy at low e. tperi is in years since J2017.5, on
@@ -1284,7 +1348,7 @@ if FitBinary:
         # Double check that everything looks good - we shouldn't see any NaNs!
         print(BinaryModel.check_test_point())
         # Two-stage MAP: move only the astrometric parameters with the orbit
-        # held at its seeded values, then release everything. Far more robust
+        # held at its starting values, then release everything. Far more robust
         # than optimizing the full set from the grid-search start in one go.
         print(f"{'='*25}\nStarting MAP optimization\n{'='*25}")      
         BinaryMapSolution = BinaryModel.test_point
@@ -1325,7 +1389,7 @@ if FitBinary:
                     label="Non Single Star", ModelKey='w_BSModel', OrbitKey='w_orb',
                     Title="Non Single Star MCMC\n" + BinaryLooText),
         PlotAstroSky(AstroDataset, soln=None, trace=BinaryTrace, outdir=ResultDirectory,
-                     label=StarName, Title="{} MCMC Fit for {}\n{}".format(BinaryModelName, StarName, BinaryLooText)),
+                     label=StarName, Title="{} MCMC Fit for {}\n{}\n{}".format(BinaryModelName, StarName, SingleLooText, BinaryLooText)),
         BinarySummaryFigure, BinaryTraceFigure]
 
     if FitRV:
