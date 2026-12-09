@@ -680,7 +680,7 @@ AllLooRows = []      # PSIS-LOO rows of every model fitted so far
 PdfFigures = []      # figures for the PDF, in page order
 
 
-def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnlyVarNames):
+def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnlyVarNames, ReferenceLooText=""):
     """
     NUTS-sample one model from its MAP solution, add its PSIS-LOO to the LOO
     file, and write its posterior outputs.
@@ -700,7 +700,10 @@ def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnly
     are saved so two models of the same points can be compared with the
     paired standard error, sqrt(N * var(elpd_i,A - elpd_i,B)). The rows,
     tagged with ModelName, are appended to AllLooRows and the LOO file is
-    rewritten, so it holds every model finished so far.
+    rewritten, so it holds every model finished so far. The astrometry
+    term also gets a leave-one-transit-out row, Term <ObservedName>_per_transit:
+    each draw's log-likelihood is summed over a transit's CCD points, so
+    PSIS leaves out one whole transit at a time (n_points = transits).
 
     Writes MCMC_Samples_<ModelName>.csv, CornerPlot_<ModelName>.png and
     ChainSummary_<ModelName>_<RunName>.csv into ResultDirectory; the trace
@@ -717,6 +720,9 @@ def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnly
         Variables in the trace plot, samples csv, corner plot and summary.
     SummaryOnlyVarNames : list of str
         Further (derived) variables in the summary table only.
+    ReferenceLooText : str, optional
+        Another model's LOO lines, shown above this model's in the
+        summary-table title (the Single model's, for the binary fits).
 
     Returns
     -------
@@ -728,13 +734,13 @@ def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnly
     TraceFigure : matplotlib.figure.Figure
         The trace plot.
 
-    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 4
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 9
     """
     print(f"{'='*29}\nStarting Posterior Estimation: {ModelName}\n{'='*29}")
     with model:
         trace = pmx.sample(
-            tune=1500, # 3000
-            draws=1000, # 1500
+            tune=3000, # 3000
+            draws=2000, # 1500
             start=MapSolution,
             cores=Nchains,
             chains=Nchains,
@@ -769,6 +775,21 @@ def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnly
                             n_points=len(AllPointwise),
                             n_pareto_k_above_0p7=int(sum(Row["n_pareto_k_above_0p7"] for Row in LooRows)),
                             elpd_loo_pointwise=" ".join("{:.6f}".format(Value) for Value in AllPointwise)))
+    for ObservedName in InferenceData.log_likelihood.data_vars:
+        if ObservedName.endswith("AstrometryObs"):
+            LogLikelihood = InferenceData.log_likelihood[ObservedName]
+            LogLikelihoodPerTransit = LogLikelihood.assign_coords(
+                transit=(LogLikelihood.dims[-1], AstroDataset['transit_id'].values)).groupby("transit").sum()
+            TransitLoo = az.loo(az.InferenceData(posterior=InferenceData.posterior,
+                                                 log_likelihood=LogLikelihoodPerTransit.to_dataset(name=ObservedName)),
+                                var_name=ObservedName, pointwise=True)
+            LooRows.append(dict(Model=ModelName, Term=ObservedName + "_per_transit",
+                                elpd_loo=float(TransitLoo["elpd_loo"] if "elpd_loo" in TransitLoo else TransitLoo["loo"]),
+                                elpd_loo_se=float(TransitLoo["se"] if "se" in TransitLoo else TransitLoo["loo_se"]),
+                                p_loo=float(TransitLoo["p_loo"]),
+                                n_points=LogLikelihoodPerTransit.sizes["transit"],
+                                n_pareto_k_above_0p7=int(np.sum(np.asarray(TransitLoo["pareto_k"]) > 0.7)),
+                                elpd_loo_pointwise=" ".join("{:.6f}".format(Value) for Value in np.asarray(TransitLoo["loo_i"]).ravel())))
     AllLooRows.extend(LooRows)
     LooTable = pd.DataFrame(AllLooRows)
     LooTable.to_csv(LooFilePath, index=False)
@@ -799,17 +820,18 @@ def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnly
 
     with model:
         df = pm.summary(trace, var_names=TraceVarNames + SummaryOnlyVarNames,
-                        stat_funcs={"median": np.median})
+                        stat_funcs={"median": np.median}, round_to="none")
     df.reset_index(inplace=True)
     df = df.rename(columns={'index': 'Parameter'})
     df.to_csv(os.path.join(ResultDirectory, 'ChainSummary_{}_{}.csv'.format(ModelName, RunName)), index=False)
 
     # The summary DataFrame as a table figure, for the PDF
-    TracesSummary, ax = plt.subplots(figsize=(12,8))
+    TracesSummary, ax = plt.subplots(figsize=(12,10))
     ax.axis('tight')
     ax.axis('off')
-    ax.set_title('{} model: summary from {} chains\n{}'.format(ModelName, trace.nchains, LooText))
-    the_table = ax.table(cellText=df.values, colLabels=df.columns, loc='center')
+    ax.set_title('{} model: summary from {} chains\n{}{}'.format(ModelName, trace.nchains, ReferenceLooText + "\n" if ReferenceLooText else "", LooText))
+    the_table = ax.table(cellText=df.applymap(lambda Value: "{:.4g}".format(Value) if isinstance(Value, float) else Value).values,
+                         colLabels=df.columns, loc='center')
     the_table.auto_set_font_size(False)
 
     return trace, LooText, TracesSummary, TraceFigure
@@ -1381,7 +1403,7 @@ if FitBinary:
         BinarySummaryOnlyVarNames += ["m2_spec", "m2_spec_mjup", "m2sini_mjup"]
 
     BinaryTrace, BinaryLooText, BinarySummaryFigure, BinaryTraceFigure = SampleAndSummarise(
-        BinaryModel, BinaryMapSolution, BinaryModelName, BinaryVarNames, BinarySummaryOnlyVarNames)
+        BinaryModel, BinaryMapSolution, BinaryModelName, BinaryVarNames, BinarySummaryOnlyVarNames, SingleLooText)
 
     # The binary AL plots show the orbit signal on its own (OrbitKey)
     PdfFigures += [
