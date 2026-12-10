@@ -93,7 +93,8 @@ Angle degeneracy
     Omega + 180 deg): the Thiele-Innes constants are exactly invariant, so
     the flip traces an identical path on the sky and reverses only the
     line-of-sight motion. In ``Binary`` mode the two angles are therefore
-    defined only up to that flip, and the RVs break it in ``Binary+RV``.
+    defined only up to that flip, and the RVs break it in ``Binary+RV``,
+    where the MAP is run from both and the better one starts the sampler.
 
     ``omega_deg`` and ``Omega_deg`` are the photocentre's elements --
     for a dark companion, the primary's -- on the convention used by the
@@ -1376,6 +1377,30 @@ if FitBinary:
         BinaryMapSolution = BinaryModel.test_point
         BinaryMapSolution = pmx.optimize(BinaryMapSolution, vars=[Parallax,  PMRA, PMDec, dRA, dDec, logAstroJitter])
         BinaryMapSolution = pmx.optimize(BinaryMapSolution)   # final joint stage, everything moves together
+
+        # Joint fits only: (omega, Omega) -> (omega + pi, Omega + pi) leaves the
+        # astrometry unchanged and only flips the sign of the RV curve, so the
+        # MAP can settle in the wrong one of the two and NUTS cannot cross
+        # between them. Re-optimize from the flipped start and keep the higher
+        # log-probability. Negating the free (transformed) value of an Angle or
+        # of the unit-disk ecs adds pi to its angle. Not tried when omega or
+        # Omega has a prior in the config.
+        if FitRV:
+            FlipNames = [Name for Name in ("omega_sampled" if "omega_sampled" in BinaryModel.named_vars else "ecs", "Omega")
+                         if hasattr(BinaryModel.named_vars[Name], "transformed")]
+            if len(FlipNames) == 2:
+                FlippedStart = dict(BinaryMapSolution)
+                for Name in FlipNames:
+                    FreeName = BinaryModel.named_vars[Name].transformed.name
+                    FlippedStart[FreeName] = -np.asarray(BinaryMapSolution[FreeName])
+                FlippedMapSolution = pmx.optimize(FlippedStart)
+                MapLogp, FlippedMapLogp = BinaryModel.logp(BinaryMapSolution), BinaryModel.logp(FlippedMapSolution)
+                print("MAP log-probability: {:.2f} as found, {:.2f} from the (omega, Omega) + 180 deg start".format(MapLogp, FlippedMapLogp))
+                if FlippedMapLogp > MapLogp:
+                    BinaryMapSolution = FlippedMapSolution
+                    print("Sampling from the flipped solution")
+            else:
+                print("(omega, Omega) flip not tried: omega or Omega has a prior in the config")
         print(f"{'='*25}\nFinished MAP optimization\n{'='*25}")
 
     print("""Finished Binary MAP""")
