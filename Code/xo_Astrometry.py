@@ -1064,8 +1064,8 @@ if FitBinary:
             # The grid returns the sampled omega and Omega; the config's
             # pl_orblper and pl_orblan are the reported omega_deg and
             # Omega_deg, 180 deg from them
-            GuessSampledOmega = OrbitGuess['omega']
-            GuessSampledBigOmega = OrbitGuess['Omega']
+            GuessSampledOmega = OrbitGuess['omega'] 
+            GuessSampledBigOmega = OrbitGuess['Omega'] 
             GuessPhase = OrbitGuess['phase']    # rad
         else:
             GuessPeriodDays = GuessPhotocentreSemiMajorAxisMas = GuessCosInclination = None
@@ -1374,33 +1374,21 @@ if FitBinary:
         # held at its starting values, then release everything. Far more robust
         # than optimizing the full set from the grid-search start in one go.
         print(f"{'='*25}\nStarting MAP optimization\n{'='*25}")      
-        BinaryMapSolution = BinaryModel.test_point
-        BinaryMapSolution = pmx.optimize(BinaryMapSolution, vars=[Parallax,  PMRA, PMDec, dRA, dDec, logAstroJitter])
-        BinaryMapSolution = pmx.optimize(BinaryMapSolution)   # final joint stage, everything moves together
-
-        # Joint fits only: (omega, Omega) -> (omega + pi, Omega + pi) leaves the
-        # astrometry unchanged and only flips the sign of the RV curve, so the
-        # MAP can settle in the wrong one of the two and NUTS cannot cross
-        # between them. Re-optimize from the flipped start and keep the higher
-        # log-probability. Negating the free (transformed) value of an Angle or
-        # of the unit-disk ecs adds pi to its angle. Not tried when omega or
-        # Omega has a prior in the config.
-        if FitRV:
-            FlipNames = [Name for Name in ("omega_sampled" if "omega_sampled" in BinaryModel.named_vars else "ecs", "Omega")
-                         if hasattr(BinaryModel.named_vars[Name], "transformed")]
-            if len(FlipNames) == 2:
-                FlippedStart = dict(BinaryMapSolution)
-                for Name in FlipNames:
-                    FreeName = BinaryModel.named_vars[Name].transformed.name
-                    FlippedStart[FreeName] = -np.asarray(BinaryMapSolution[FreeName])
-                FlippedMapSolution = pmx.optimize(FlippedStart)
-                MapLogp, FlippedMapLogp = BinaryModel.logp(BinaryMapSolution), BinaryModel.logp(FlippedMapSolution)
-                print("MAP log-probability: {:.2f} as found, {:.2f} from the (omega, Omega) + 180 deg start".format(MapLogp, FlippedMapLogp))
-                if FlippedMapLogp > MapLogp:
-                    BinaryMapSolution = FlippedMapSolution
-                    print("Sampling from the flipped solution")
-            else:
-                print("(omega, Omega) flip not tried: omega or Omega has a prior in the config")
+        # Joint fits: (omega, Omega) + 180 deg leaves the astrometry unchanged and
+        # only flips the sign of the RVs, and the MAP cannot cross between the two.
+        # So also start from the flipped copy (negating the free value of an Angle
+        # or of ecs adds pi) and keep the better MAP. Skipped if omega or Omega
+        # has a config prior.
+        BinaryStartPoints = [BinaryModel.test_point]
+        FlipNames = [Name for Name in ("omega_sampled" if "omega_sampled" in BinaryModel.named_vars else "ecs", "Omega")
+                     if hasattr(BinaryModel.named_vars[Name], "transformed")]
+        if FitRV and len(FlipNames) == 2:
+            FreeNames = [BinaryModel.named_vars[Name].transformed.name for Name in FlipNames]
+            BinaryStartPoints.append({**BinaryModel.test_point, **{Name: -BinaryModel.test_point[Name] for Name in FreeNames}})
+        BinaryMapSolutions = [pmx.optimize(pmx.optimize(StartPoint, vars=[Parallax, PMRA, PMDec, dRA, dDec, logAstroJitter]))
+                              for StartPoint in BinaryStartPoints]
+        print("MAP log-probability from each start (grid, flipped):", [float(BinaryModel.logp(Solution)) for Solution in BinaryMapSolutions])
+        BinaryMapSolution = max(BinaryMapSolutions, key=BinaryModel.logp)
         print(f"{'='*25}\nFinished MAP optimization\n{'='*25}")
 
     print("""Finished Binary MAP""")
