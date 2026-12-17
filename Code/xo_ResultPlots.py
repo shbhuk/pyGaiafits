@@ -178,9 +178,10 @@ def PlotRVCurve(RVDict, RV_GP=False,
     Residuals = OffsetSubtractedRVs - rv_model
 
     # Panels share an x axis; the right margin is pulled in to leave room
-    # for the legends, which are anchored outside the axes.
+    # for the legends, which are anchored outside the axes, and the top
+    # margin for a title of up to five lines (the elpd_loo lines).
     fig, axes = plt.subplots(3, 1, figsize=(10, 5), sharex=True)
-    fig.subplots_adjust(right=0.75)
+    fig.subplots_adjust(right=0.75, top=0.8)
 
     ax = axes[0]
 
@@ -262,7 +263,7 @@ def PlotRVCurve(RVDict, RV_GP=False,
         else:
             Title = 'MCMC run'
 
-    _ = axes[0].set_title(Title, size=15)
+    _ = axes[0].set_title(Title, size=9)
     # plt.tight_layout()
     plt.grid(False)
 
@@ -500,7 +501,8 @@ def ResidualPlots(xdata, ydata,
     axes[1].set_xlabel(Xlabel)
     axes[0].set_ylabel(Ylabel)
     axes[1].set_ylabel('Residuals')
-    axes[0].set_title(Title)
+    # Small font: the title can hold several elpd_loo lines (PlotAstroAL)
+    axes[0].set_title(Title, fontsize=8)
     axes[0].legend(fontsize=10)
     axes[1].legend(fontsize=10)
     fig.subplots_adjust(hspace=0.02)

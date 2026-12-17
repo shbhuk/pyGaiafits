@@ -830,7 +830,10 @@ def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnly
     TracesSummary, ax = plt.subplots(figsize=(12,10))
     ax.axis('tight')
     ax.axis('off')
-    ax.set_title('{} model: summary from {} chains\n{}{}'.format(ModelName, trace.nchains, ReferenceLooText + "\n" if ReferenceLooText else "", LooText))
+    # Small font and a lower axes top: the title holds up to seven lines for BinaryRV
+    TracesSummary.subplots_adjust(top=0.85)
+    ax.set_title('{} model: summary from {} chains\n{}{}'.format(ModelName, trace.nchains, ReferenceLooText + "\n" if ReferenceLooText else "", LooText),
+                 fontsize=9)
     the_table = ax.table(cellText=df.applymap(lambda Value: "{:.4g}".format(Value) if isinstance(Value, float) else Value).values,
                          colLabels=df.columns, loc='center')
     the_table.auto_set_font_size(False)
