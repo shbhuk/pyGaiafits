@@ -585,10 +585,17 @@ ParallaxFactorDec = AstroDataset['ParallaxFactorAl'].values * np.cos(Theta) - As
 # periastron times. Returns Campbell elements (P_days, a0, e, omega, Omega,
 # cosi, phase) and a diagnostic figure for the PDF. They are used only as
 # the sampler's starting point, never in the priors, so the data are not
-# used twice. P_min=None / P_max=None select its defaults: 10 days and
-# twice the observing baseline.
+# used twice. The period range searched is that of a Uniform pl_orbper prior
+# in the config's [Planet] section when there is one; otherwise
+# P_min=None / P_max=None select its defaults: 10 days and twice the
+# observing baseline.
 if FitBinary & GuessOrbit:
-    OrbitGuess, OrbitGuessFig  = scan_orbit_init(data=AstroDataset, map_soln=None, P_min=None, P_max=None , oversample=10.0, top_k=5, MakePlot=True)
+    ScanPeriodMinDays, ScanPeriodMaxDays = None, None
+    if TargetConfig.has_option('Planet', 'pl_orbper_priortype') and TargetConfig['Planet']['pl_orbper_priortype'].strip() == 'Uniform':
+        ScanPeriodMinDays = float(TargetConfig['Planet']['pl_orbper_1'])
+        ScanPeriodMaxDays = float(TargetConfig['Planet']['pl_orbper_2'])
+        print("Period scan limited to the config's pl_orbper prior: {} - {} d".format(ScanPeriodMinDays, ScanPeriodMaxDays))
+    OrbitGuess, OrbitGuessFig  = scan_orbit_init(data=AstroDataset, map_soln=None, P_min=ScanPeriodMinDays, P_max=ScanPeriodMaxDays, oversample=10.0, top_k=5, MakePlot=True)
 
 ########################################################################
 ########################################################################
