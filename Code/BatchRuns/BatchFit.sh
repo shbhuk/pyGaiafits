@@ -19,13 +19,15 @@
 ##      StarName Analysis ResultFolder FinalModel
 ##   $4 RunName
 ##   $5 GuessOrbit (True or False)
-## Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15
+##   $6 DeriveKfromA0 (True or False); True when missing, as in jobs submitted before it was added
+## Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15; DeriveKfromA0 by Claude AI Opus 5.6 2026 December 28
 
 StarIndex=$1
 SimJobs=$2
 StarListFile=$3
 RunName=$4
 GuessOrbit=$5
+DeriveKfromA0=${6:-True}
 
 time_start=`date '+%T%t%d_%h_06'`
 
@@ -37,7 +39,7 @@ MaxIndex=$(($(grep -c . $StarListFile) - 1))
 if [[ $NextIndex -le $MaxIndex ]]
 then
     NextStarName=$(sed -n "$((NextIndex + 1))p" $StarListFile | awk '{print $1}')
-    sbatch --dependency=afterany:$SLURM_JOB_ID --job-name=$NextStarName BatchFit.sh $NextIndex $SimJobs $StarListFile $RunName $GuessOrbit
+    sbatch --dependency=afterany:$SLURM_JOB_ID --job-name=$NextStarName BatchFit.sh $NextIndex $SimJobs $StarListFile $RunName $GuessOrbit $DeriveKfromA0
 fi
 
 read StarName Analysis ResultName FinalModel <<< "$(sed -n "$((StarIndex + 1))p" $StarListFile)"
@@ -50,7 +52,7 @@ echo SBATCH: sbatch is running on host $SLURM_SUBMIT_HOST
 echo SBATCH: executing queue is $SLURM_JOB_PARTITION
 echo SBATCH: working directory is $SLURM_SUBMIT_DIR
 echo SBATCH: node list is $SLURM_JOB_NODELIST
-echo Star $StarIndex of 0-$MaxIndex: $StarName, run $RunName, --Analysis $Analysis
+echo Star $StarIndex of 0-$MaxIndex: $StarName, run $RunName, --Analysis $Analysis --DeriveKfromA0 $DeriveKfromA0
 echo ------------------------------------------------------
 
 module purge
@@ -92,7 +94,7 @@ else
     fi
     if [[ -f $AstrometryFile ]]
     then
-        python xo_Astrometry.py --StarName $StarName --RunName $RunName --Analysis $Analysis --GuessOrbit $GuessOrbit
+        python xo_Astrometry.py --StarName $StarName --RunName $RunName --Analysis $Analysis --GuessOrbit $GuessOrbit --DeriveKfromA0 $DeriveKfromA0
     else
         echo "No astrometry file $AstrometryFile: not fitted"
     fi

@@ -1,5 +1,5 @@
 #!/bin/bash
-#SBATCH --job-name=astrogaia4                  ## Name
+#SBATCH --job-name=astroG208_45                  ## Name
 #SBATCH --mail-type=NONE                  ## Mail events (NONE, BEGIN, END, FAIL, ALL)
 #SBATCH --ntasks=3                       ## CPUs needed
 #SBATCH --mem-per-cpu=32G                ## Memory per CPU
@@ -48,7 +48,11 @@ echo "Using $(srun -n1 hostname) for rank 0"
 
 #python xo_Astrometry.py --StarName "GaiaBH3" --Analysis "BinaryRV"
 
-python xo_Astrometry.py --StarName "Gaia4" --RunName "NewDR4" --Analysis "BinaryRV"
+python xo_Astrometry.py --StarName Gaia4 --RunName TestDefault
+
+#python xo_Astrometry.py --StarName GaiaDR4_1518564478676515712 --RunName v2_BinaryRV --Analysis BinaryRV
+
+python xo_Astrometry.py --StarName GaiaDR4_2079073928612821760 --RunName RefactorTest --Analysis Accel,Binary,AccelBinary
 
 
 time_end=`date '+%T%t%d_%h_06'`

@@ -1,5 +1,10 @@
+Results/
 Data/
 Code/SLURMResults
+Code/BatchRuns/SLURMResults
+##Code/BatchRuns/
+
+Code/Testing.ipynb
 
 # Byte-compiled / optimized / DLL files
 __pycache__/

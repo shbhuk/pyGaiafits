@@ -13,6 +13,7 @@ Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15
 
 import os, re, sys
 import configparser
+import pandas as pd
 
 # Config.py (DataParentDirectory) is in Code/, one level up from BatchRuns/
 pwd = os.path.dirname(os.path.abspath(__file__))
@@ -58,9 +59,12 @@ def ReadRun(RunName):
     """
     The settings of Runs/<RunName>.ini, the run's source_ids (the last run of
     digits on each line of its StarIdFile, text after # ignored, repeats kept
-    once) and its output paths in Results/<RunName>/.
+    once) and its output paths in Results/<RunName>/. DeriveKfromA0 is 'True'
+    unless the .ini says False. PeriodPriors, optional, names a csv (relative
+    to Runs/ or absolute) with columns source_id, period_min and period_max
+    (days); Run['PeriodPriors'] becomes {source_id: (period_min, period_max)}.
 
-    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15; DeriveKfromA0 and PeriodPriors by Claude AI Opus 5.6 2026 December 28
     """
     RunFile = os.path.join(RunsDirectory, RunName + '.ini')
     if not os.path.isfile(RunFile):
@@ -78,6 +82,21 @@ def ReadRun(RunName):
     Run['Analysis'] = Run.get('Analysis', 'Single').strip()
     if Run['Analysis'] != 'Auto':
         Run['Analysis'] = ','.join(ModelsOfAnalysis(Run['Analysis'])[1:]) or 'Single'
+    # --DeriveKfromA0 of xo_Astrometry.py, the same for every star of the run
+    Run['DeriveKfromA0'] = Run.get('DeriveKfromA0', 'True').strip()
+    if Run['DeriveKfromA0'] not in ('True', 'False'):
+        sys.exit("DeriveKfromA0 must be True or False, not {}".format(Run['DeriveKfromA0']))
+    # Uniform period priors (days) per star, written into the configs by PrepareRun.py
+    Run['PeriodPriorsFile'] = Run.get('PeriodPriors', '').strip()
+    Run['PeriodPriors'] = {}
+    if Run['PeriodPriorsFile']:
+        PeriodTable = pd.read_csv(os.path.join(RunsDirectory, Run['PeriodPriorsFile']), dtype={'source_id': str})
+        for SourceId, PeriodMin, PeriodMax in PeriodTable[['source_id', 'period_min', 'period_max']].values:
+            if SourceId in Run['PeriodPriors']:
+                sys.exit("{} is in {} more than once".format(SourceId, Run['PeriodPriorsFile']))
+            if not 0 < PeriodMin < PeriodMax:
+                sys.exit("Period prior of {} must have 0 < period_min < period_max, not {} and {}".format(SourceId, PeriodMin, PeriodMax))
+            Run['PeriodPriors'][SourceId] = (float(PeriodMin), float(PeriodMax))
     with open(os.path.join(RunsDirectory, Run['StarIdFile'])) as IdFile:
         SourceIds = [re.findall(r'\d+', Line.split('#')[0])[-1] for Line in IdFile if re.findall(r'\d+', Line.split('#')[0])]
     Run['SourceIds'] = list(dict.fromkeys(SourceIds))
@@ -116,6 +135,28 @@ def ResultPrefix(Analysis):
     if any('Binary' in Name for Name in Models):
         return 'NSS_'
     return 'SSAccel_' if any(Name.startswith('Accel') for Name in Models) else 'SS_'
+
+
+def SetPeriodPrior(ConfigText, PeriodMin, PeriodMax, SourceName):
+    """
+    ConfigText with a Uniform(PeriodMin, PeriodMax) prior on pl_orbper (days)
+    in its [Planet] section, which is added at the end if there is none. Any
+    active pl_orbper lines are replaced, including pl_orbper_testval, which
+    could lie outside the new range; every other line is kept.
+
+    Written by Claude AI Opus 5.6 on prompting by SK on 2026 December 28
+    """
+    Comment = '# Period prior (day) written by PrepareRun.py'
+    PriorLines = ['{} from {}'.format(Comment, SourceName), 'pl_orbper_priortype = Uniform',
+                  'pl_orbper_1 = {:.6f}'.format(PeriodMin), 'pl_orbper_2 = {:.6f}'.format(PeriodMax)]
+    Lines = [Line for Line in ConfigText.rstrip('\n').split('\n')
+             if not Line.startswith(Comment) and not re.match(r'pl_orbper_(priortype|1|2|testval)\s*[=:]', Line.strip(), flags=re.IGNORECASE)]
+    Headers = [Index for Index, Line in enumerate(Lines) if Line.strip() == '[Planet]']
+    if Headers:
+        Lines[Headers[0] + 1:Headers[0] + 1] = PriorLines
+    else:
+        Lines += ['', '#' * 75, '[Planet]'] + PriorLines
+    return '\n'.join(Lines) + '\n'
 
 
 def ReadFillerFlags(ConfigText):

@@ -11,8 +11,10 @@ A run is one file, `Runs/<RunName>.ini`, plus the list of ids it names:
 StarIdFile = DR4Test_ids.txt   # one Gaia DR4 source_id per line, relative to Runs/
 Analysis = Auto                # models besides Single (which always runs), see below; or Auto
 GuessOrbit = True
+DeriveKfromA0 = True           # optional: False samples K on its own (RV models)
 SimJobs = 500                  # stars run at once
 RVBank = CombinedRVs           # optional: RV bank folder (BuildRvBank.py output), absolute or relative to Data/
+PeriodPriors = DR4Test_periods.csv   # optional: period range per star, relative to Runs/
 ```
 
 `Analysis` is the `--Analysis` of `xo_Astrometry.py`: the models to fit besides Single, comma-separated, from Accel,
@@ -24,6 +26,13 @@ With `RVBank`, `PrepareRun.py --write` also copies each star's bank RVs to `Data
 (instruments with fewer than `MinimumRVsPerInstrument` RVs dropped) and replaces or adds the `[RV]` section of its config
 (`rv_filepath`, `rvtrenddegree = RVTrendDegree`); the rest of the config is kept. The settings and the stars left out
 (`ExcludedFromRVFits`, GJ 876) are in `BatchCommon.py`. Stars without a bank file keep any `[RV]` section they have.
+
+With `PeriodPriors`, a csv with columns `source_id`, `period_min` and `period_max` (days, other columns ignored),
+`PrepareRun.py --write` puts a Uniform `pl_orbper` prior in the `[Planet]` section of each listed star's config, replacing
+the one there. It limits both the orbit-grid search and the fit. Each star has one config, so **the prior stays for later
+runs of that star** until it is changed; the `period_prior` column of the preparation table shows every star that has one.
+
+`DeriveKfromA0 = False` samples the RV amplitude on its own. The result folder does not record it, so use a separate run name.
 
 ```bash
 python PrepareRun.py DR4Test            # check: prints what it would do

@@ -687,7 +687,8 @@ def scan_orbit_init(data, map_soln=None, P_min=None, P_max=None, oversample=10.0
         tuple
             Updated best solution tuple: (min_chi2, (best_P, best_e, best_T0, best_coef)).
         """
-        for P in Ps:
+        #for P in Ps:
+        for P in Ps[(Ps >= P_min) & (Ps <= P_max)]:            
             Py = P / 365.25
             for e in es:
                 n = nT0 if nT0 is not None else nT0_for(e)

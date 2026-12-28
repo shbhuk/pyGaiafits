@@ -20,11 +20,18 @@ For each star (StarName GaiaDR4_<source_id>):
        added; the rest of an existing config is kept as it is. Stars in
        ExcludedFromRVFits and stars with no RVs left get none. A star without
        a bank file keeps any [RV] section its config already has.
-    4. The analysis: the run's Analysis; with Auto, BinaryRV when the config
+    4. With PeriodPriors set in the run's .ini (csv with columns source_id,
+       period_min, period_max in days): a star in the csv gets a Uniform
+       pl_orbper prior in its config's [Planet] section, replacing the one it
+       has. Each star has one config, so the prior also applies to later runs
+       of that star, until it is changed. A star that is not in the csv keeps
+       any pl_orbper prior its config has; the table's period_prior column
+       says which stars those are.
+    5. The analysis: the run's Analysis; with Auto, BinaryRV when the config
        has an [RV] section (rv_filepath, rvtrenddegree) whose RV file exists,
        else Binary. With an RV model (BinaryRV, AccelBinaryRV) in Analysis,
        stars without one are skipped.
-    5. The astrometry file need not exist: BatchFit.sh downloads a missing
+    6. The astrometry file need not exist: BatchFit.sh downloads a missing
        Bhumi file. A config naming a missing file of another kind is skipped.
 Configs and RV files are written only for stars that are not skipped.
 Writes, in Results/<RunName>/:
@@ -32,7 +39,7 @@ Writes, in Results/<RunName>/:
                                (FinalModel: the last model fitted, whose ChainSummary marks a finished star)
     Preparation_<RunName>.csv  one row per star: values used, their sources, analysis, status
 
-Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15; RV bank added 2026 December 16; model lists 2026 December 28
+Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15; RV bank added 2026 December 16; model lists 2026 December 28; period priors and DeriveKfromA0 by Claude AI Opus 5.6 2026 December 28
 """
 
 import os, sys
@@ -42,12 +49,17 @@ import pandas as pd
 
 from BatchCommon import (DataParentDirectory, MasterCsvPath, StellarMassColumn, RadialVelocityColumn,
                          FractionalStellarMassError, H5Directory, FillerStellarMass, FillerStellarMassError,
-                         FillerRadialVelocity, ReadRun, ModelsOfAnalysis, ResultPrefix, ReadFillerFlags,
+                         FillerRadialVelocity, ReadRun, ModelsOfAnalysis, ResultPrefix, ReadFillerFlags, SetPeriodPrior,
                          MinimumRVsPerInstrument, RVTrendDegree, ExcludedFromRVFits)
 
 Run = ReadRun(sys.argv[1])
 Write = '--write' in sys.argv
 print("{} ids for run {}, Analysis {}, RV bank {}".format(len(Run['SourceIds']), Run['RunName'], Run['Analysis'], Run['RVBank'] or 'none'))
+print("DeriveKfromA0 {}; period priors for {} stars{}".format(Run['DeriveKfromA0'], len(Run['PeriodPriors']),
+                                                               ' from ' + Run['PeriodPriorsFile'] if Run['PeriodPriorsFile'] else ''))
+NotInRun = [SourceId for SourceId in Run['PeriodPriors'] if SourceId not in Run['SourceIds']]
+if NotInRun:
+    print("In {} but not in this run, ignored: {}".format(Run['PeriodPriorsFile'], ", ".join(NotInRun)))
 
 # source_id as text: 19-digit ids must not pass through float
 MasterTable = pd.read_csv(MasterCsvPath, dtype={'source_id': str}, usecols=['source_id', StellarMassColumn, RadialVelocityColumn])
@@ -68,7 +80,8 @@ for SourceId in Run['SourceIds']:
     ConfigPath = os.path.join(StarDirectory, StarName + '_config.txt')
     Row = dict(source_id=SourceId, StarName=StarName, config='', st_mass=np.nan, st_masserr1=np.nan, st_mass_source='',
                st_radv=np.nan, st_radv_source='', astrometry_filepath='', rv='', n_rv_bank=0, n_rv_kept=0, rv_instruments_dropped='',
-               has_rv_file=False, Analysis='', status='')
+               has_rv_file=False, period_prior='', period_min=np.nan, period_max=np.nan, DeriveKfromA0=Run['DeriveKfromA0'],
+               Analysis='', status='')
     Rows.append(Row)
 
     if os.path.isfile(ConfigPath):
@@ -167,6 +180,17 @@ for SourceId in Run['SourceIds']:
             Row['rv'] = 'from RV bank' + (' ([RV] section replaced)' if Row['has_rv_file'] else '')
             Row['has_rv_file'] = True
 
+    # Period prior: from the run's csv, else whatever the config already has
+    if SourceId in Run['PeriodPriors']:
+        Row['period_min'], Row['period_max'] = Run['PeriodPriors'][SourceId]
+        Row['period_prior'] = 'from ' + os.path.basename(Run['PeriodPriorsFile'])
+        ConfigWrites[ConfigPath] = SetPeriodPrior(ConfigWrites.get(ConfigPath, ConfigText), Row['period_min'], Row['period_max'],
+                                                  os.path.basename(Run['PeriodPriorsFile']))
+    elif Row['config'] == 'existing' and StarConfig.has_option('Planet', 'pl_orbper_priortype'):
+        Row['period_prior'] = 'existing config ({})'.format(StarConfig['Planet']['pl_orbper_priortype'].strip())
+        if StarConfig['Planet']['pl_orbper_priortype'].strip() == 'Uniform':
+            Row['period_min'], Row['period_max'] = float(StarConfig['Planet']['pl_orbper_1']), float(StarConfig['Planet']['pl_orbper_2'])
+
     if Run['Analysis'] == 'Auto':
         Row['Analysis'] = 'BinaryRV' if Row['has_rv_file'] else 'Binary'
     elif any(Name.endswith('RV') for Name in ModelsOfAnalysis(Run['Analysis'])) and not Row['has_rv_file']:
@@ -194,12 +218,13 @@ pd.set_option('display.width', 250)
 pd.set_option('display.max_colwidth', 50)
 pd.set_option('display.max_rows', 200)
 if len(Preparation) <= 200:
-    print(Preparation[['source_id', 'config', 'st_mass', 'st_mass_source', 'n_rv_kept', 'rv', 'Analysis', 'status']].to_string(index=False))
+    print(Preparation[['source_id', 'config', 'st_mass', 'st_mass_source', 'n_rv_kept', 'rv', 'period_prior', 'period_min', 'period_max', 'Analysis', 'status']].to_string(index=False))
 NewCount = sum(not os.path.isfile(Path) for Path in ConfigWrites)
-print("\n{} stars ready, {} skipped; configs: {} new, {} existing ({} of them get a new [RV] section)".format(
+print("\n{} stars ready, {} skipped; configs: {} new, {} existing ({} of them rewritten: [RV] section or period prior)".format(
     len(StarListLines), len(Preparation) - len(StarListLines), NewCount, (Preparation['config'] == 'existing').sum(),
     len(ConfigWrites) - NewCount))
 print("RVs: " + ", ".join("{} {}".format(Count, Name) for Name, Count in Preparation['rv'].replace('', 'none').str.split(':').str[0].value_counts().items()))
+print("Period priors: " + ", ".join("{} {}".format(Count, Name) for Name, Count in Preparation['period_prior'].replace('', 'default').value_counts().items()))
 print(Preparation['status'].str.split(':').str[0].value_counts().to_string())
 print("Analysis: " + ", ".join("{} {}".format(Count, Name) for Name, Count in Preparation.loc[Preparation['status'].str.startswith('ready'), 'Analysis'].value_counts().items()))
 Ready = Preparation['status'].str.startswith('ready')
