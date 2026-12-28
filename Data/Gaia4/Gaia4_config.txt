@@ -1,57 +1,127 @@
+###########################################################################
+# Config for one star, read by xo_Astrometry.py from Data/<StarName>/<StarName>_config.txt.
+# Every setting is listed. Lines starting with # are comments: a commented-out
+# setting shows its default, which applies while it stays commented out.
+###########################################################################
 [Stellar]
-
-# Stellar Mass (Sol Mass)
+# Stellar mass and its 1-sigma error (Msun). Required. Prior on m_star, which
+# only sets the companion masses (m2_astro, m2_spec).
 st_mass = 0.64
 st_masserr1 = 0.02
 
+# Systemic RV (km/s, positive receding) for the perspective acceleration.
+# Default 0: no perspective acceleration.
+#st_radv = 0
+
 ###########################################################################
 [Astrometry]
-# Gaia DR4 epoch astrometry: the archive's .fits or a Bhumi .h5.
-# Files are assumed to be in the Data/StarName folder (an absolute path also works).
-# For the DR4 pre-release VOTable (.xml) also give source_id.
+# Gaia DR4 epoch astrometry: the archive's .fits or a Bhumi .h5. Required.
+# Relative to the Data/<StarName> folder unless given as an absolute path.
 astrometry_filepath = EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits
+
+# Only for the DR4 pre-release VOTable (.xml): the star's source_id.
 #source_id = 1457486023639239296
 
 ###########################################################################
 [RV]
-# Only read for --Analysis Binary+RV.
-# One csv for all instruments, columns: bjd, rv (m/s), e_rv (m/s), inst
-# (optional boolean column Use). Assumed to be in the Data/StarName folder.
-rv_filepath = Gaia4_RVs.csv
+# Read only when an RV model (BinaryRV, AccelBinaryRV) is fitted, and then required.
+# One csv for all instruments, columns bjd, rv (m/s), e_rv (m/s), inst
+# (optional boolean column Use). Relative to the Data/<StarName> folder
+# unless given as an absolute path.
+rv_filepath = Gaia4b_GummiHARPSN_HPF2026.csv
 
-# Systemic RV trend shared by all instruments.
-# 0 = none (only the per-instrument offsets), 1 = linear, 2 = linear + quadratic
+# Systemic RV trend shared by all instruments: 0 = none (only the
+# per-instrument offsets), 1 = linear, 2 = linear + quadratic.
 rvtrenddegree = 1
 
 ###########################################################################
 [Planet]
-# Priors for the binary orbit. Only used with --GuessOrbit False.
-# Any parameter left out keeps the broad default prior.
-# For each parameter <x>:
+# Priors on the photocentre orbit, used with or without --GuessOrbit
+# (GuessOrbit only sets the starting values). For each parameter <x>:
 #   <x>_priortype = Normal or Uniform
 #   <x>_1 = mean (Normal) or lower bound (Uniform)
 #   <x>_2 = sd (Normal) or upper bound (Uniform)
-#   <x>_testval = None (starts at the mean, or the middle of the range) or a starting value
+#   <x>_testval = None or a starting value (optional). The start is
+#                 <x>_testval when given, else the orbit-grid guess
+#                 (GuessOrbit True), else the mean or the middle of the range.
 #
-# Labels and units (NASA Exoplanet Archive where one exists):
-#   pl_orbper   Orbital period (day)
-#   pl_orba0    Photocentre semi-major axis (mas)            [not an archive label]
-#   pl_orbincl  Inclination (deg)
-#   pl_orbeccen Eccentricity
-#   pl_orblper  Argument of periastron, small omega (deg), same as omega_deg in the results
-#   pl_orblan   Longitude of ascending node, big Omega (deg), same as Omega_deg  [not an archive label]
-#   pl_orbtper  Time of periastron (BJD_TDB), or instead (not both)
-#   pl_orbphase Phase of periastron (deg): 360 x the fraction of a period
-#               from J2017.5 to periastron   [not an archive label]
+# The commented-out lines give each default prior's range. Some defaults are
+# sampled in another variable and are not uniform in <x> (log P, log a0, cos i,
+# periastron phase, see each note), so uncommenting those lines changes the
+# prior even with the same numbers. omega_deg, Omega_deg and the phase are
+# sampled by default as angles that wrap around at 360 deg; a Uniform prior here
+# has hard edges at its bounds instead.
+# Labels follow the NASA Exoplanet Archive where one exists.
 
-# Orbital Period (day)
+# Orbital period (day). Default: uniform in log P from 10 to 10000 d; in the
+# AccelBinary models, from 10 d to AccelBinaryMaxPeriodBaselines (1) times the
+# observing baseline. A Uniform prior here also sets the range of the orbit-grid
+# search (default: 10 d to twice the baseline).
 pl_orbper_priortype = Uniform
 pl_orbper_1 = 10
 pl_orbper_2 = 3000
 pl_orbper_testval = None
 
-# Eccentricity
-#pl_orbeccen_priortype = Normal
-#pl_orbeccen_1 = 0.2
-#pl_orbeccen_2 = 0.1
+# Photocentre semi-major axis a0 (mas) [not an archive label].
+# Default: uniform in log a0 from 1e-5 to 1000 mas.
+#pl_orba0_priortype = Uniform
+#pl_orba0_1 = 1e-5
+#pl_orba0_2 = 1000
+#pl_orba0_testval = None
+
+# Inclination (deg). Default: isotropic, uniform in cos i from -1 to 1 (0 to 180 deg).
+#pl_orbincl_priortype = Uniform
+#pl_orbincl_1 = 0
+#pl_orbincl_2 = 180
+#pl_orbincl_testval = None
+
+# Eccentricity. Default: uniform from 0 to MaxEccentricity (0.99), the highest
+# allowed (exoplanet's Kepler solver fails at e = 1).
+#pl_orbeccen_priortype = Uniform
+#pl_orbeccen_1 = 0
+#pl_orbeccen_2 = 0.99
 #pl_orbeccen_testval = None
+
+# Argument of periastron, small omega (deg), the photocentre's: the same as
+# omega_deg in the results. Default: uniform over 360 deg.
+#pl_orblper_priortype = Uniform
+#pl_orblper_1 = 0
+#pl_orblper_2 = 360
+#pl_orblper_testval = None
+
+# Longitude of the ascending node, big Omega (deg), the photocentre's: the same
+# as Omega_deg in the results [not an archive label]. Default: uniform over 360 deg.
+#pl_orblan_priortype = Uniform
+#pl_orblan_1 = 0
+#pl_orblan_2 = 360
+#pl_orblan_testval = None
+
+# Periastron, given as either the phase or the time, not both.
+# Phase of periastron (deg): 360 x the fraction of a period from J2017.5 to
+# periastron [not an archive label]. Default: uniform over 360 deg.
+#pl_orbphase_priortype = Uniform
+#pl_orbphase_1 = 0
+#pl_orbphase_2 = 360
+#pl_orbphase_testval = None
+
+# Time of periastron (BJD_TDB). No default of its own: by default the phase above
+# is uniform, i.e. the time of periastron is uniform over one period. The lines
+# below are only an example (J2017.5 +- 100 d).
+#pl_orbtper_priortype = Normal
+#pl_orbtper_1 = 2457936.0
+#pl_orbtper_2 = 100
+#pl_orbtper_testval = None
+
+###########################################################################
+[Acceleration]
+# Priors on the proper-motion acceleration (mas/yr^2) of the Accel models, in
+# the same form as [Planet]. Default: Normal(0, 10) for each.
+#AccRA_priortype = Normal
+#AccRA_1 = 0
+#AccRA_2 = 10
+#AccRA_testval = None
+
+#AccDec_priortype = Normal
+#AccDec_1 = 0
+#AccDec_2 = 10
+#AccDec_testval = None
