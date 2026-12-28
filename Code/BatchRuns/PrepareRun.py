@@ -20,17 +20,19 @@ For each star (StarName GaiaDR4_<source_id>):
        added; the rest of an existing config is kept as it is. Stars in
        ExcludedFromRVFits and stars with no RVs left get none. A star without
        a bank file keeps any [RV] section its config already has.
-    4. The analysis: the run's Analysis; with Auto, Binary+RV when the config
+    4. The analysis: the run's Analysis; with Auto, BinaryRV when the config
        has an [RV] section (rv_filepath, rvtrenddegree) whose RV file exists,
-       else Binary. With Analysis Binary+RV, stars without one are skipped.
+       else Binary. With an RV model (BinaryRV, AccelBinaryRV) in Analysis,
+       stars without one are skipped.
     5. The astrometry file need not exist: BatchFit.sh downloads a missing
        Bhumi file. A config naming a missing file of another kind is skipped.
 Configs and RV files are written only for stars that are not skipped.
 Writes, in Results/<RunName>/:
     StarList_<RunName>.txt     one line per star: StarName Analysis ResultFolder FinalModel
+                               (FinalModel: the last model fitted, whose ChainSummary marks a finished star)
     Preparation_<RunName>.csv  one row per star: values used, their sources, analysis, status
 
-Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15; RV bank added 2026 December 16
+Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15; RV bank added 2026 December 16; model lists 2026 December 28
 """
 
 import os, sys
@@ -40,12 +42,11 @@ import pandas as pd
 
 from BatchCommon import (DataParentDirectory, MasterCsvPath, StellarMassColumn, RadialVelocityColumn,
                          FractionalStellarMassError, H5Directory, FillerStellarMass, FillerStellarMassError,
-                         FillerRadialVelocity, FinalModelOfPrefix, ReadRun, ReadDontRunAccel, ResultPrefix, ReadFillerFlags,
+                         FillerRadialVelocity, ReadRun, ModelsOfAnalysis, ResultPrefix, ReadFillerFlags,
                          MinimumRVsPerInstrument, RVTrendDegree, ExcludedFromRVFits)
 
 Run = ReadRun(sys.argv[1])
 Write = '--write' in sys.argv
-DontRunAccel = ReadDontRunAccel()
 print("{} ids for run {}, Analysis {}, RV bank {}".format(len(Run['SourceIds']), Run['RunName'], Run['Analysis'], Run['RVBank'] or 'none'))
 
 # source_id as text: 19-digit ids must not pass through float
@@ -167,9 +168,9 @@ for SourceId in Run['SourceIds']:
             Row['has_rv_file'] = True
 
     if Run['Analysis'] == 'Auto':
-        Row['Analysis'] = 'Binary+RV' if Row['has_rv_file'] else 'Binary'
-    elif Run['Analysis'] == 'Binary+RV' and not Row['has_rv_file']:
-        Row['status'] = 'skipped: Analysis Binary+RV but no RVs (no [RV] section with an existing RV file, nor usable RV bank RVs)'
+        Row['Analysis'] = 'BinaryRV' if Row['has_rv_file'] else 'Binary'
+    elif any(Name.endswith('RV') for Name in ModelsOfAnalysis(Run['Analysis'])) and not Row['has_rv_file']:
+        Row['status'] = 'skipped: Analysis {} but no RVs (no [RV] section with an existing RV file, nor usable RV bank RVs)'.format(Run['Analysis'])
         ConfigWrites.pop(ConfigPath, None)
         RVWrites.pop(os.path.join(StarDirectory, StarName + '_RVs.csv'), None)
         continue
@@ -185,9 +186,8 @@ for SourceId in Run['SourceIds']:
         ConfigWrites.pop(ConfigPath, None)
         RVWrites.pop(os.path.join(StarDirectory, StarName + '_RVs.csv'), None)
         continue
-    Prefix = ResultPrefix(Row['Analysis'], DontRunAccel)
-    StarListLines.append('{} {} {}_{}_{} {}'.format(StarName, Row['Analysis'], Prefix, Run['RunName'], StarName,
-                                                    FinalModelOfPrefix[Prefix]))
+    StarListLines.append('{} {} {}_{}_{} {}'.format(StarName, Row['Analysis'], ResultPrefix(Row['Analysis']), Run['RunName'], StarName,
+                                                    ModelsOfAnalysis(Row['Analysis'])[-1]))
 
 Preparation = pd.DataFrame(Rows)
 pd.set_option('display.width', 250)

@@ -17,7 +17,7 @@ Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15
 import os, sys, time, getpass
 import subprocess
 
-from BatchCommon import pwd, DataParentDirectory, ReadRun, ReadDontRunAccel
+from BatchCommon import pwd, DataParentDirectory, ReadRun
 
 Run = ReadRun(sys.argv[1])
 if not os.path.isfile(Run['StarListFile']):
@@ -37,8 +37,7 @@ print("Run {}: {} stars; {} finished, {} in squeue, {} to submit".format(
     Run['RunName'], len(StarLines), len(Finished), len(Queued), len(ToSubmit)))
 for Analysis in sorted({Line[1] for Line in ToSubmit}):
     print("  --Analysis {}: {} stars".format(Analysis, sum(Line[1] == Analysis for Line in ToSubmit)))
-print("--GuessOrbit {}; DontRunAccel = {} in xo_Astrometry.py (jobs read it when they start)".format(
-    Run['GuessOrbit'], ReadDontRunAccel()))
+print("--GuessOrbit {}".format(Run['GuessOrbit']))
 JobsNow = min(Run['SimJobs'], len(ToSubmit))
 if JobsNow == 0 or input("Submit {} jobs now, {} queued behind them? [y/N] ".format(JobsNow, len(ToSubmit) - JobsNow)).strip().lower() != 'y':
     sys.exit("Nothing submitted")

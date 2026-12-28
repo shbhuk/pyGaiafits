@@ -11,7 +11,8 @@ Writes Results/<RunName>/MasterResults_<RunName>.csv (MasterResults_<RunName>_<I
 and Pdfs_<IdFile name>/ with --stars).
 
 status of a row:
-    finished          the last model's ChainSummary exists (BinaryRV for NSS_wRV_, Binary for NSS_, ...)
+    finished          the folder's Plots_<ResultFolder>.pdf exists (xo_Astrometry.py writes it last,
+                      after every model it was asked for)
     running, pending  a SLURM job named after the star is in squeue
     ended unfinished: <reason>   read from the star's latest log of this run in SLURMResults/
                       (time limit, out of memory, download failed, not in Bhumi, no astrometry
@@ -24,15 +25,17 @@ Other columns:
     Delta_elpd_loo_<A>_minus_<B>, ..._se_... : astrometry elpd_loo of A minus B from the
         per-CCD-point values and its paired standard error; > 0 favours A
     Delta_elpd_loo_per_transit_<A>_minus_<B>, ..._se_... : the same, leave-one-transit-out
+        (A any of Accel, Binary, BinaryRV, AccelBinary, AccelBinaryRV and B Single or Accel;
+        also AccelBinary minus Binary and AccelBinaryRV minus BinaryRV)
     n_ccd_points, n_transits; <Model>_jitter_mas; <Binary>_jitter_variance_explained;
     <Binary>_m2_over_m_star; Delta_elpd_<Binary>_minus_Single_max_point,
         ..._without_top5_points, fraction_points_favouring_<Binary> (and per transit, top 3)
     <Model>_elpd_loo, _elpd_loo_se, _p_loo, _n_points, _n_pareto_k_above_0p7 (and _per_transit_...)
-    BinaryRV_rv_... : the RV row of the LOO file
+    <Model>_rv_... : the RV row of the LOO file (BinaryRV, AccelBinaryRV)
     <Model>_<Parameter>_<statistic> : every entry of the model's ChainSummary
-<Binary> is Binary or BinaryRV, whichever the folder fitted.
+<Binary> is each of Binary, BinaryRV, AccelBinary and AccelBinaryRV that the folder fitted.
 
-Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15
+Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15; AccelBinary models 2026 December 28
 """
 
 import os, re, sys, shutil, getpass, argparse
@@ -41,7 +44,7 @@ import numpy as np
 import pandas as pd
 import astropy.units as u
 
-from BatchCommon import pwd, DataParentDirectory, ResultsParentDirectory, FinalModelOfPrefix, ReadRun
+from BatchCommon import pwd, DataParentDirectory, ResultsParentDirectory, ResultPrefixes, ReadRun
 
 Parser = argparse.ArgumentParser()
 Parser.add_argument('RunName')
@@ -56,7 +59,7 @@ Suffix = '_' + os.path.splitext(os.path.basename(Arguments.stars))[0] if Argumen
 Preparation = None
 if Arguments.all_stars:
     StarNames = sorted(Entry.name for Entry in os.scandir(DataParentDirectory) if Entry.is_dir() and any(
-        os.path.isdir(os.path.join(Entry.path, '{}_{}_{}'.format(Prefix, RunName, Entry.name))) for Prefix in FinalModelOfPrefix))
+        os.path.isdir(os.path.join(Entry.path, '{}_{}_{}'.format(Prefix, RunName, Entry.name))) for Prefix in ResultPrefixes))
 elif Arguments.stars:
     with open(Arguments.stars) as IdFile:
         StarNames = list(dict.fromkeys('GaiaDR4_' + re.findall(r'\d+', Line.split('#')[0])[-1]
@@ -68,8 +71,11 @@ else:
     Preparation = pd.read_csv(Run['PreparationCsv'], dtype={'source_id': str}).set_index('StarName')
 print("Run {}: {} stars".format(RunName, len(StarNames)))
 
-AstrometryTerms = {'Single': 'SSAstrometryObs', 'Accel': 'AccelAstrometryObs', 'Binary': 'BSAstrometryObs', 'BinaryRV': 'BSAstrometryObs'}
-Comparisons = [(A, B) for A in ('Accel', 'Binary', 'BinaryRV') for B in ('Single', 'Accel') if A != B]
+AstrometryTerms = {'Single': 'SSAstrometryObs', 'Accel': 'AccelAstrometryObs', 'Binary': 'BSAstrometryObs', 'BinaryRV': 'BSAstrometryObs',
+                   'AccelBinary': 'BSAstrometryObs', 'AccelBinaryRV': 'BSAstrometryObs'}
+OrbitModels = ('Binary', 'BinaryRV', 'AccelBinary', 'AccelBinaryRV')
+Comparisons = ([(A, B) for A in ('Accel',) + OrbitModels for B in ('Single', 'Accel') if A != B]
+               + [('AccelBinary', 'Binary'), ('AccelBinaryRV', 'BinaryRV')])
 LooColumns = ['elpd_loo', 'elpd_loo_se', 'p_loo', 'n_points', 'n_pareto_k_above_0p7']
 MjupInMsun = (1.0 * u.M_jup).to_value(u.M_sun)
 
@@ -120,7 +126,7 @@ def PairedDifference(PointwiseA, PointwiseB):
 Rows = []
 for StarName in StarNames:
     StarDirectory = os.path.join(DataParentDirectory, StarName)
-    ResultFolders = [(Prefix, '{}_{}_{}'.format(Prefix, RunName, StarName)) for Prefix in FinalModelOfPrefix
+    ResultFolders = [(Prefix, '{}_{}_{}'.format(Prefix, RunName, StarName)) for Prefix in ResultPrefixes
                      if os.path.isdir(os.path.join(StarDirectory, '{}_{}_{}'.format(Prefix, RunName, StarName)))]
     for Prefix, ResultFolder in ResultFolders or [(None, '')]:
         Row = dict(StarName=StarName, source_id=StarName.replace('GaiaDR4_', ''), ResultFolder=ResultFolder, status='')
@@ -128,7 +134,7 @@ for StarName in StarNames:
             for Column in ('Analysis', 'st_mass_source', 'st_radv_source', 'config'):
                 Row[Column] = Preparation.loc[StarName, Column]
         ResultDirectory = os.path.join(StarDirectory, ResultFolder)
-        if Prefix and os.path.isfile(os.path.join(ResultDirectory, 'ChainSummary_{}_{}.csv'.format(FinalModelOfPrefix[Prefix], ResultFolder))):
+        if Prefix and os.path.isfile(os.path.join(ResultDirectory, 'Plots_{}.pdf'.format(ResultFolder))):
             Row['status'] = 'finished'
         elif StarName in JobStates:
             Row['status'] = JobStates[StarName].lower()
@@ -174,8 +180,9 @@ for StarName in StarNames:
         for Model in AstrometryTerms:
             if '{}_logAstroJitter_median'.format(Model) in SummaryEntries:
                 Row[Model + '_jitter_mas'] = np.exp(SummaryEntries['{}_logAstroJitter_median'.format(Model)])
-        BinaryModel = FinalModelOfPrefix[Prefix]
-        if BinaryModel in ('Binary', 'BinaryRV') and BinaryModel + '_jitter_mas' in Row and 'Single_jitter_mas' in Row:
+        for BinaryModel in OrbitModels:
+            if BinaryModel + '_jitter_mas' not in Row or 'Single_jitter_mas' not in Row:
+                continue
             Row[BinaryModel + '_jitter_variance_explained'] = 1.0 - (Row[BinaryModel + '_jitter_mas'] / Row['Single_jitter_mas'])**2
             Row[BinaryModel + '_m2_over_m_star'] = (SummaryEntries.get(BinaryModel + '_m2_astro_mjup_median', np.nan) * MjupInMsun
                                                     / SummaryEntries.get(BinaryModel + '_m_star_median', np.nan))

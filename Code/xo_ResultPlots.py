@@ -687,9 +687,10 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         load_dr4_epoch_astrometry; t_jyear, w, w_err
         and transit_id are read.
     soln, trace : dict or pymc3.MultiTrace, optional
-        Give exactly one. Both cases need RA_model_SS, Dec_model_SS and
-        w_SSModel. A single-star result additionally needs RA_data_SS
-        and Dec_data_SS; a binary result needs RA_model_BS,
+        Give exactly one. Both cases need RA_model_<ModelSuffix>,
+        Dec_model_<ModelSuffix> and w_<ModelSuffix>Model. A result
+        without an orbit additionally needs RA_data_<ModelSuffix> and
+        Dec_data_<ModelSuffix>; a binary result needs RA_model_BS,
         Dec_model_BS, RA_data_BS, Dec_data_BS, RA_orbit_grid,
         Dec_orbit_grid and w_BSModel.
     outdir, label, SavePlot, MakePlots, Title
@@ -704,12 +705,13 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         with np.random.choice and are not seeded, so the faint curves
         differ between runs on the same trace.
     ModelSuffix, ModelLabel : str, optional
-        For a result without an orbit, the model whose track and residuals
-        are drawn: the keys RA_model_<ModelSuffix>, Dec_model_<ModelSuffix>,
-        RA_data_<ModelSuffix>, Dec_data_<ModelSuffix> and
-        w_<ModelSuffix>Model, labelled ModelLabel. Default 'SS' and
-        'Single Star'; 'Accel' and 'Acceleration' for the acceleration
-        model. A binary result always uses the single-star keys.
+        The proper-motion track (without any orbit) whose curve and
+        residuals are drawn: the keys RA_model_<ModelSuffix>,
+        Dec_model_<ModelSuffix>, w_<ModelSuffix>Model and, for a result
+        without an orbit, RA_data_<ModelSuffix> and Dec_data_<ModelSuffix>,
+        labelled ModelLabel. Default 'SS' and 'Single Star'; 'Accel' and
+        'Acceleration' for the models with an acceleration (Accel,
+        AccelBinary, AccelBinaryRV).
 
     Returns
     -------
@@ -754,9 +756,6 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
     # Only the medians are needed here: the sky panels draw curves and
     # points rather than shaded bands, so the percentile edges that
     # GetModel returns for a trace are discarded.
-    # A binary result's own 5-parameter part is always under the SS keys
-    if HasBinary:
-        ModelSuffix, ModelLabel = 'SS', 'Single Star'
     RA_SS, _, _ = GetModel('RA_model_' + ModelSuffix, soln, trace)
     Dec_SS, _, _ = GetModel('Dec_model_' + ModelSuffix, soln, trace)
     w_SS, _, _ = GetModel('w_' + ModelSuffix + 'Model', soln, trace)

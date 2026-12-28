@@ -22,7 +22,6 @@ from Config import DataParentDirectory
 RunsDirectory = os.path.join(pwd, 'Runs')
 # pyGaiafits/Results/<RunName>/: star list, preparation table, master csv, PDFs
 ResultsParentDirectory = os.path.join(os.path.dirname(os.path.dirname(pwd)), 'Results')
-XoAstrometryPath = os.path.join(os.path.dirname(pwd), 'xo_Astrometry.py')
 
 # ---------------------------------------------------------------- inputs for new configs
 MasterCsvPath = '/home/skanodia/resgroupdir/GEMS_GaiaDR4/Data/gems_gaiadr4_20261204_55pc.csv'
@@ -49,8 +48,10 @@ MinimumRVsPerInstrument = 2
 RVTrendDegree = 0
 ExcludedFromRVFits = {'2603090003484152064': 'GJ 876: several known planets; the model fits one orbit'}
 
-# Result-folder prefix -> last model fitted, whose ChainSummary marks a finished star
-FinalModelOfPrefix = {'SS_': 'Single', 'SSAccel_': 'Accel', 'NSS_': 'Binary', 'NSS_wRV_': 'BinaryRV'}
+# Result-folder prefixes of xo_Astrometry.py (see ResultPrefix)
+ResultPrefixes = ('SS_', 'SSAccel_', 'NSS_', 'NSS_wRV_')
+# The models xo_Astrometry.py can fit, in the order it fits them (its ModelOrder)
+ModelOrder = ['Single', 'Accel', 'Binary', 'BinaryRV', 'AccelBinary', 'AccelBinaryRV']
 
 
 def ReadRun(RunName):
@@ -72,8 +73,11 @@ def ReadRun(RunName):
     Run['SimJobs'] = int(Run['SimJobs'])
     # optional RV bank folder, absolute or relative to DataParentDirectory
     Run['RVBank'] = os.path.join(DataParentDirectory, Run['RVBank']) if Run.get('RVBank') else ''
-    if Run['Analysis'] not in ('Single', 'Accel', 'Binary', 'Binary+RV', 'Auto'):
-        sys.exit("Analysis in {} must be Single, Accel, Binary, Binary+RV or Auto".format(RunFile))
+    # Auto, or the models besides Single as a comma list without spaces (one
+    # word in the star list); Single alone when there are none or no Analysis
+    Run['Analysis'] = Run.get('Analysis', 'Single').strip()
+    if Run['Analysis'] != 'Auto':
+        Run['Analysis'] = ','.join(ModelsOfAnalysis(Run['Analysis'])[1:]) or 'Single'
     with open(os.path.join(RunsDirectory, Run['StarIdFile'])) as IdFile:
         SourceIds = [re.findall(r'\d+', Line.split('#')[0])[-1] for Line in IdFile if re.findall(r'\d+', Line.split('#')[0])]
     Run['SourceIds'] = list(dict.fromkeys(SourceIds))
@@ -83,32 +87,35 @@ def ReadRun(RunName):
     return Run
 
 
-def ReadDontRunAccel():
+def ModelsOfAnalysis(Analysis):
     """
-    The value of DontRunAccel set in xo_Astrometry.py (one line
-    "DontRunAccel = True" or "... = False"; stops otherwise).
+    The models xo_Astrometry.py fits for --Analysis Analysis, as it decides
+    them: Single, then the comma-separated models named (Binary+RV read as
+    BinaryRV), in ModelOrder. Stops on a name that is not in ModelOrder.
 
-    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 28
     """
-    with open(XoAstrometryPath) as ScriptFile:
-        Values = re.findall(r'^DontRunAccel\s*=\s*(True|False)\b', ScriptFile.read(), flags=re.MULTILINE)
-    if len(Values) != 1:
-        sys.exit("Expected one line 'DontRunAccel = True/False' in {}, found {}".format(XoAstrometryPath, len(Values)))
-    return Values[0] == 'True'
+    RequestedModels = [Name.strip().replace('Binary+RV', 'BinaryRV') for Name in Analysis.split(',') if Name.strip()]
+    UnknownModels = [Name for Name in RequestedModels if Name not in ModelOrder]
+    if UnknownModels:
+        sys.exit("Unknown model(s) in Analysis: {}; use {}".format(", ".join(UnknownModels), ", ".join(ModelOrder)))
+    return [Name for Name in ModelOrder if Name == 'Single' or Name in RequestedModels]
 
 
-def ResultPrefix(Analysis, DontRunAccel):
+def ResultPrefix(Analysis):
     """
     Prefix of the result folder <Prefix>_<RunName>_<StarName> that
-    xo_Astrometry.py makes for --Analysis Analysis, as it decides it.
+    xo_Astrometry.py makes for --Analysis Analysis, as it decides it: NSS_wRV_
+    with an RV model, else NSS_ with an orbit, else SSAccel_ with Accel, else SS_.
 
-    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15; models list 2026 December 28
     """
-    if Analysis == 'Binary+RV':
+    Models = ModelsOfAnalysis(Analysis)
+    if any(Name.endswith('RV') for Name in Models):
         return 'NSS_wRV_'
-    if Analysis == 'Binary':
+    if any('Binary' in Name for Name in Models):
         return 'NSS_'
-    return 'SSAccel_' if (Analysis == 'Accel' and not DontRunAccel) else 'SS_'
+    return 'SSAccel_' if any(Name.startswith('Accel') for Name in Models) else 'SS_'
 
 
 def ReadFillerFlags(ConfigText):

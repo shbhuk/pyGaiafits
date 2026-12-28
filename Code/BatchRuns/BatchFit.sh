@@ -10,7 +10,7 @@
 
 ## One star of a batch run: downloads its Bhumi .h5 file if the config names
 ## one that is missing (DownloadOneBhumiH5.py), then runs
-## xo_Astrometry.py --Analysis <Analysis> for it.
+## xo_Astrometry.py --Analysis <Analysis> for it (a comma list of models, no spaces).
 ## Submitted by SubmitRun.py from Code/BatchRuns (the next star is queued from
 ## there too); the fit runs in Code/. Arguments, all from SubmitRun.py:
 ##   $1 star index (0-based line of the star list)

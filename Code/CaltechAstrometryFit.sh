@@ -37,9 +37,18 @@ echo "CONDA_PREFIX: $CONDA_PREFIX"
 echo "Python executable: $(which python)"
 echo "Using $(srun -n1 hostname) for rank 0"
 
-#python xo_Astrometry.py --StarName "GaiaBH3" --Analysis "Binary+RV" --rv-csv "/resnick/groups/carnegie_poc/skanodia/RunExoplanetRVs/Data/GaiaTesting/data/GaiaBH3_rvs.csv"
+# --Analysis: the models to fit besides Single (which always runs first),
+# comma-separated, no spaces: Accel, Binary, BinaryRV, AccelBinary,
+# AccelBinaryRV. Left out (or Single), only Single is fitted. Examples:
+#   --Analysis Accel                    Single, Accel
+#   --Analysis Accel,Binary,AccelBinary Single, Accel, Binary, AccelBinary
+#   --Analysis BinaryRV,AccelBinaryRV   Single, BinaryRV, AccelBinaryRV
+# The astrometry and RV files are read from Data/<StarName>/<StarName>_config.txt
+# (astrometry_filepath in [Astrometry], rv_filepath in [RV]), not from the command line.
 
-python xo_Astrometry.py --StarName "Gaia4" --RunName "NewDR4" --Analysis "Binary+RV" --astro-file "/home/skanodia/resgroupdir/pyGaiafits/Data/Gaia4/EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits" --rv-csv "/home/skanodia/resgroupdir/pyGaiafits/Data/Gaia4/Gaia4b_GummiHARPSN_HPF2026.csv"
+#python xo_Astrometry.py --StarName "GaiaBH3" --Analysis "BinaryRV"
+
+python xo_Astrometry.py --StarName "Gaia4" --RunName "NewDR4" --Analysis "BinaryRV"
 
 
 time_end=`date '+%T%t%d_%h_06'`

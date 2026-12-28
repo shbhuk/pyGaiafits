@@ -9,11 +9,16 @@ A run is one file, `Runs/<RunName>.ini`, plus the list of ids it names:
 ```ini
 [Run]
 StarIdFile = DR4Test_ids.txt   # one Gaia DR4 source_id per line, relative to Runs/
-Analysis = Auto                # Single, Accel, Binary, Binary+RV, or Auto (Binary+RV if the config has an RV file, else Binary)
+Analysis = Auto                # models besides Single (which always runs), see below; or Auto
 GuessOrbit = True
 SimJobs = 500                  # stars run at once
 RVBank = CombinedRVs           # optional: RV bank folder (BuildRvBank.py output), absolute or relative to Data/
 ```
+
+`Analysis` is the `--Analysis` of `xo_Astrometry.py`: the models to fit besides Single, comma-separated, from Accel,
+Binary, BinaryRV, AccelBinary and AccelBinaryRV (Binary+RV is read as BinaryRV), e.g. `Accel,Binary,AccelBinary`;
+`Single`, the default, fits Single alone. `Auto` gives BinaryRV to stars whose config has an RV file and Binary to the rest. With an
+RV model in the list, stars without RVs are skipped. The star list and the jobs get it as one word without spaces.
 
 With `RVBank`, `PrepareRun.py --write` also copies each star's bank RVs to `Data/<StarName>/<StarName>_RVs.csv`
 (instruments with fewer than `MinimumRVsPerInstrument` RVs dropped) and replaces or adds the `[RV]` section of its config
@@ -51,7 +56,7 @@ These two need no `Runs/<RunName>.ini`, so they also work for runs made before t
 | `SubmitRun.py` | Submits the jobs. Finished stars and stars already in squeue are skipped |
 | `BatchFit.sh` | One star: queues the next star, downloads the .h5 if missing, runs the fit |
 | `DownloadOneBhumiH5.py` | Bhumi download for `BatchFit.sh` (unchanged) |
-| `CompileRun.py` | Per-star status (finished / running / pending / ended unfinished with the reason from the log / not started), the master csv and the PDFs |
+| `CompileRun.py` | Per-star status (finished = the folder's PDF exists / running / pending / ended unfinished with the reason from the log / not started), the master csv and the PDFs |
 | `Inventory.py` | All star folders: `ConfigInventory_<date>.csv` and `ResultInventory_<date>.csv` |
 | `PackageResultPdfs.py` | Zips the best PDF per star for the planning sheet, from a `ResultInventory` csv (unchanged) |
 
