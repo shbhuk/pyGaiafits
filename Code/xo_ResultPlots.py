@@ -822,7 +822,11 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
  
     if Title is None:
         Title = "{} Fit for {}".format(ResultType, label)
-    fig.suptitle(Title)
+    # Smaller type for a long title, such as the LOO lines of several models
+    if Title.count('\n') >= 6:
+        fig.suptitle(Title, fontsize=9)
+    else:
+        fig.suptitle(Title)
     fig.tight_layout()
     if SavePlot and outdir is not None:
         fig.savefig(os.path.join(outdir, 'AstroSky_{}_{}.png'.format(label, ResultType)), dpi=300)

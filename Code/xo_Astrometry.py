@@ -493,7 +493,7 @@ def LooRow(ModelName, Term, Loo, NPoints):
                 elpd_loo_pointwise=" ".join("{:.6f}".format(Value) for Value in np.asarray(Loo["loo_i"]).ravel()))
 
 
-def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnlyVarNames, ReferenceLooText=""):
+def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnlyVarNames, EarlierLooText=""):
     """
     NUTS-sample one model from its MAP solution, add its PSIS-LOO to the LOO
     file, and write its posterior outputs.
@@ -533,9 +533,9 @@ def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnly
         Variables in the trace plot, samples csv, corner plot and summary.
     SummaryOnlyVarNames : list of str
         Further (derived) variables in the summary table only.
-    ReferenceLooText : str, optional
-        Another model's LOO lines, shown above this model's in the
-        summary-table title (the Single model's, for every other model).
+    EarlierLooText : str, optional
+        The LOO lines of every model fitted before this one, in order,
+        shown above this model's in the summary-table title.
 
     Returns
     -------
@@ -627,12 +627,17 @@ def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnly
     TracesSummary, ax = plt.subplots(figsize=(12,10))
     ax.axis('tight')
     ax.axis('off')
-    # Small font and a lower axes top: the title holds up to seven lines for BinaryRV
-    TracesSummary.subplots_adjust(top=0.85)
-    ax.set_title('{} model: summary from {} chains\n{}{}'.format(ModelName, trace.nchains, ReferenceLooText + "\n" if ReferenceLooText else "", LooText),
-                 fontsize=9)
+    SummaryTitle = '{} model: summary from {} chains\n'.format(ModelName, trace.nchains)
+    if EarlierLooText:
+        SummaryTitle += EarlierLooText + '\n'
+    SummaryTitle += LooText
+    # Small font, the axes top lowered by about one 9 pt line per title line,
+    # and the table hung from the top of the axes, so a long title (the LOO
+    # lines of every model so far) never runs into it
+    TracesSummary.subplots_adjust(top=0.97 - 0.016 * SummaryTitle.count('\n'), bottom=0.02)
+    ax.set_title(SummaryTitle, fontsize=9)
     the_table = ax.table(cellText=df.applymap(lambda Value: "{:.4g}".format(Value) if isinstance(Value, float) else Value).values,
-                         colLabels=df.columns, loc='center')
+                         colLabels=df.columns, loc='upper center')
     the_table.auto_set_font_size(False)
 
     return trace, LooText, TracesSummary, TraceFigure
@@ -1011,8 +1016,10 @@ for ModelName in ModelsToRun:
         TraceVarNames += ["RVOffset", "RVJitter"]
         SummaryOnlyVarNames += ["m2_spec", "m2_spec_mjup", "m2sini_mjup"]
 
+    # The LOO lines of every model fitted before this one, in the order fitted
+    EarlierLooText = "\n".join(LooTexts.values())
     Trace, LooText, SummaryFigure, TraceFigure = SampleAndSummarise(Model, MapSolution, ModelName, TraceVarNames, SummaryOnlyVarNames,
-                                                                    ReferenceLooText=LooTexts.get('Single', ''))
+                                                                    EarlierLooText=EarlierLooText)
     LooTexts[ModelName] = LooText
 
     # Figures: MCMC along-scan and sky plots, summary table, trace plot; the
@@ -1024,7 +1031,7 @@ for ModelName in ModelsToRun:
     if ModelName == 'Single':
         SkyTitle = "Single Star MCMC Fit for {}\n{}".format(StarName, LooText)
     else:
-        SkyTitle = "{} MCMC Fit for {}\n{}\n{}".format(ModelName, StarName, LooTexts['Single'], LooText)
+        SkyTitle = "{} MCMC Fit for {}\n{}\n{}".format(ModelName, StarName, EarlierLooText, LooText)
     PdfFigures += [
         PlotAstroAL(AstroDataset, soln=None, trace=Trace, outdir=ResultDirectory, label=ModelLabels[ModelName],
                     ModelKey=ModelKey, OrbitKey=OrbitKey, Title="{} MCMC\n{}".format(ModelLabels[ModelName], LooText)),
