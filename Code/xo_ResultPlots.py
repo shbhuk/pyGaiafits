@@ -47,9 +47,11 @@ accumulate them; call ``plt.close(fig)`` once a figure has been saved.
 """
 import sys
 import os
-from xo_utils import BinByEpoch, GetModel
+from xo_utils import BinByEpoch, GetModel, timebin
 import numpy as np
 import matplotlib.pyplot as plt
+import matplotlib.patches as mpatches
+from matplotlib.lines import Line2D
 import matplotlib
 matplotlib.use("Agg")
 
@@ -176,9 +178,10 @@ def PlotRVCurve(RVDict, RV_GP=False,
     Residuals = OffsetSubtractedRVs - rv_model
 
     # Panels share an x axis; the right margin is pulled in to leave room
-    # for the legends, which are anchored outside the axes.
+    # for the legends, which are anchored outside the axes, and the top
+    # margin for a title of up to five lines (the elpd_loo lines).
     fig, axes = plt.subplots(3, 1, figsize=(10, 5), sharex=True)
-    fig.subplots_adjust(right=0.75)
+    fig.subplots_adjust(right=0.75, top=0.8)
 
     ax = axes[0]
 
@@ -260,7 +263,7 @@ def PlotRVCurve(RVDict, RV_GP=False,
         else:
             Title = 'MCMC run'
 
-    _ = axes[0].set_title(Title, size=15)
+    _ = axes[0].set_title(Title, size=9)
     # plt.tight_layout()
     plt.grid(False)
 
@@ -271,10 +274,181 @@ def PlotRVCurve(RVDict, RV_GP=False,
 
     return fig
 
+def PlotPhaseFoldedRV_MCMC(RVDict, RV_GP, trace, PhaseBinRVs=False,
+                           MakePlots=False, NPlanets=1):
+    """
+    Phase-folded RVs from an MCMC trace, one figure per planet, with all RV
+    instruments.
+
+    The plotted RVs for each planet are the data minus the instrument offsets,
+    the RV trend, the GP prediction (if RV_GP) and the other planets' signals,
+    all posterior medians at each RV epoch, so only that planet's signal is
+    left. Coloured error bars are the formal errors; the faint black ones under
+    them include the fitted jitter. The model band is drawn on a grid of phase
+    bins, so the 16-84% band is a single clean polygon instead of many folded
+    orbits on top of each other.
+
+    Parameters
+    ----------
+    RVDict : dict
+        The RV bundle assembled by xo_Astrometry.py (X_RVs, Y_RVs, Yerr_RVs,
+        t_rv, RVInstruments, InstID).
+    RV_GP : bool
+        Whether the fit included a GP on the RVs (needs rv_gp in the trace).
+    trace : pymc3.MultiTrace
+        Must supply period, t0, K0, RVMean, RVDiag, bkg, vrad and vrad_pred.
+    PhaseBinRVs : False or float, optional
+        Phase-bin width as a fraction of the period (e.g. 0.1); binned RVs are
+        overplotted per instrument. False (default) for no binning.
+    MakePlots : bool, optional
+        Calls plt.show, which does nothing under the Agg backend.
+    NPlanets : int, optional
+        Overwritten by the number of periods in the trace.
+
+    Returns
+    -------
+    list of matplotlib.figure.Figure
+
+    Ported from pyexofits PlotPhaseFoldedRV_MCMC (commit 7b781da), without the
+    untested InclChi2 option, with the x axes limited to one period and the
+    axis labels on every figure.
+    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 3
+    """
+    print("Phase folded RV curve MCMC")
+
+    X_RVs = RVDict['X_RVs']
+    Y_RVs = RVDict['Y_RVs']
+    Yerr_RVs = RVDict['Yerr_RVs']
+    t_rv = RVDict['t_rv']
+    RVInstruments = RVDict['RVInstruments']
+    InstID = RVDict['InstID']
+
+    # Get the posterior median orbital parameters
+    periods = np.ravel(np.array(np.median(trace["period"], axis=0)))
+    t0s = np.ravel(np.array(np.median(trace["t0"], axis=0)))
+    NPlanets = len(periods)
+
+    Offset = np.median(trace.RVMean, axis=0)
+    RVDiag = np.sqrt(np.median(trace.RVDiag, axis=0))
+    # Trend and GP at each RV epoch (posterior medians)
+    RVTrend = np.median(trace['bkg'], axis=0)
+    if RV_GP:
+        GPPrediction = np.median(trace['rv_gp'], axis=0)
+    else:
+        GPPrediction = np.zeros(len(Offset))
+
+    # Subtract the instrument specific offsets, the trend and the GP here
+    DetrendedRVs = Y_RVs - Offset - RVTrend - GPPrediction
+
+    # Each planet's RV signal at the RV epochs (posterior median), shape (N RVs, NPlanets)
+    PlanetRVsAtEpochs = np.median(trace['vrad'], axis=0).reshape(len(X_RVs), -1)
+
+    Fig = []
+
+    for n, letter in enumerate(PlanetNames[0:NPlanets]):
+        SemiAmplitude = np.percentile(trace.K0[:, n], [16, 50, 84])
+        p = periods[n]
+        t0 = t0s[n]
+
+        fig, ax1 = plt.subplots(1, 1, figsize=(9, 6))
+
+        # Remove the other planets' signals from the data so only planet n is left
+        OtherPlanetsRV = np.sum(np.delete(PlanetRVsAtEpochs, n, axis=1), axis=1)
+        PlanetOnlyRVs = DetrendedRVs - OtherPlanetsRV
+
+        ax2 = ax1.twiny()
+        # Plot the folded data
+        x_fold = (X_RVs - t0 + 0.5 * p) % p - 0.5 * p
+
+        for i, RVInst in enumerate(RVInstruments):
+            m = InstID == i
+            ax1.errorbar(
+                x_fold[m], PlanetOnlyRVs[m], yerr=Yerr_RVs[m], fmt=".", label=RVInst, c=DarkerInstColours[i], markersize=15,
+            )
+            ax1.errorbar(
+                x_fold[m], PlanetOnlyRVs[m], yerr=RVDiag[m], fmt=".",  c='k', markersize=15, zorder=-100, alpha=0.3,
+            )
+
+            if PhaseBinRVs is not False:
+                time_out, meas_out, meas_err_out = timebin(
+                    time=x_fold[m], meas=PlanetOnlyRVs[m], meas_err=Yerr_RVs[m], binsize=PhaseBinRVs*p)
+
+                ax1.errorbar(
+                    time_out, meas_out, yerr=meas_err_out, fmt="s", label=RVInst + ' binned', c='r', markersize=16
+                )
+
+        # Compute the posterior prediction for the folded RV model for this
+        # planet
+        t_fold = (t_rv - t0 + (0.5 * p)) % p - 0.5 * p
+        if NPlanets > 1:
+            pred = np.percentile(trace["vrad_pred"][:, :, n], [16, 50, 84], axis=0)
+        else:
+            pred = np.reshape(np.percentile(trace["vrad_pred"], [16, 50, 84], axis=0), [3, len(t_rv)])
+
+        # The prediction grid spans many orbits, so folding stacks many copies of the curve. Average
+        # them in phase bins so the band is drawn from one clean curve per quantile (the folded
+        # polygon can be filled wrongly by some PDF viewers).
+        NumberOfPhaseBins = 300
+        PhaseBinEdges = np.linspace(-0.5 * p, 0.5 * p, NumberOfPhaseBins + 1)
+        PhaseBinCentres = 0.5 * (PhaseBinEdges[1:] + PhaseBinEdges[:-1])
+        PhaseBinIndex = np.clip(np.digitize(t_fold, PhaseBinEdges) - 1, 0, NumberOfPhaseBins - 1)
+        PointsPerPhaseBin = np.bincount(PhaseBinIndex, minlength=NumberOfPhaseBins)
+        FilledPhaseBins = PointsPerPhaseBin > 0
+        BinnedPred = np.array([np.bincount(PhaseBinIndex, weights=QuantileCurve, minlength=NumberOfPhaseBins)[FilledPhaseBins]
+                               / PointsPerPhaseBin[FilledPhaseBins] for QuantileCurve in pred])
+        PhaseGrid = PhaseBinCentres[FilledPhaseBins]
+
+        ax1.plot(PhaseGrid, BinnedPred[1], color=PlanetColours[n])
+        art = ax1.fill_between(
+            PhaseGrid, BinnedPred[0], BinnedPred[2], color=PlanetColours[n], alpha=0.3
+        )
+        art.set_edgecolor("none")
+
+        # Make twin x axis in phase and time space, both spanning one period
+        XTicks = np.round(np.linspace(-5*p, 5*p, 7)/10, 1)
+        ax1.set_xlim(-0.5 * p, 0.5 * p)
+        ax2.set_xlim(-0.5 * p, 0.5 * p)
+        ax2.set_xticks(XTicks)
+        ax2.set_xticklabels([str(s) for s in XTicks], size=20)
+
+        ax1.set_xticks(XTicks)
+        ax1.set_xticklabels(["{:.2f}".format(s)
+                            for s in np.linspace(-0.5, 0.5, 7)], size=20)
+
+        ax1.set_xlabel('Phase')
+        ax2.set_xlabel('Phase [days]')
+
+        # Add legend items.
+        MedianLine = Line2D([0], [0], color=PlanetColours[n], lw=2,
+                            label=r'Median Fit - Planet '+letter)
+        Quantile = mpatches.Patch(
+            color=PlanetColours[n], alpha=0.3,  label=r'16%-84% quantile')
+
+        handleInst, labels = ax1.get_legend_handles_labels()
+        handles = [MedianLine, Quantile]
+        handles.extend(handleInst)
+
+        ax1.axhline(0, ls="--", alpha=0.5, color='k')
+        ax1.set_ylabel("RV [m/s]")
+        ax1.legend(handles=handles, prop={'size': 12}, frameon=False)
+        ax1.tick_params(axis='y', labelsize=20)
+        ax1.set_title('K={:.2f}$\\pm${:.2f} m/s\nPeriod={:.2f} d'.format(SemiAmplitude[1], np.mean(
+            [SemiAmplitude[2] - SemiAmplitude[1], SemiAmplitude[1]-SemiAmplitude[0]]), p))
+        plt.tight_layout()
+        ax1.grid(False)
+        ax2.grid(False)
+        Fig.append(fig)
+
+    if MakePlots:
+        plt.show(block=False)
+
+    return Fig
+
+
 def ResidualPlots(xdata, ydata,
                   xmodel, ymodel, ymodel_sigma=None,
                   Title='', Xlabel='', Ylabel='', Ymodellabel='',
-                  ResidScale=1e6, ResidUnits='ppm'):
+                  ResidScale=1e6, ResidUnits='ppm', yerr=None):
     """
     Generic two-panel figure: data with a model over it, residuals below.
 
@@ -299,6 +473,10 @@ def ResidualPlots(xdata, ydata,
         Scale factor and label for the residual scatter quoted in the
         lower panel's legend. The 1e6 / 'ppm' defaults suit relative
         flux; the astrometry callers pass 1.0 / 'mas'.
+    yerr : array_like, optional
+        1-sigma uncertainties of ydata. When given, their median (times
+        ResidScale) is quoted next to the scatter in the residual legend,
+        so the two can be compared at a glance.
 
     Returns
     -------
@@ -311,8 +489,11 @@ def ResidualPlots(xdata, ydata,
     axes[0].plot(xmodel, ymodel, color='b', label=Ymodellabel,
                  markersize=3, alpha=0.7, rasterized=True)
     R = np.nanstd(ydata - ymodel)*ResidScale
+    ResidLabel = "Sigma = {:.2f} {}".format(R, ResidUnits)
+    if yerr is not None:
+        ResidLabel += ", median error {:.2f} {}".format(np.nanmedian(yerr)*ResidScale, ResidUnits)
     axes[1].scatter(xdata, ydata - ymodel, c='k',
-                    label="Sigma = {:.2f} {}".format(R, ResidUnits), s=3, alpha=0.3, rasterized=True)
+                    label=ResidLabel, s=3, alpha=0.3, rasterized=True)
     if ymodel_sigma is not None:
         art = axes[0].fill_between(
             xmodel, ymodel_sigma[0], ymodel_sigma[1], color='b', alpha=0.4)
@@ -320,7 +501,8 @@ def ResidualPlots(xdata, ydata,
     axes[1].set_xlabel(Xlabel)
     axes[0].set_ylabel(Ylabel)
     axes[1].set_ylabel('Residuals')
-    axes[0].set_title(Title)
+    # Small font: the title can hold several elpd_loo lines (PlotAstroAL)
+    axes[0].set_title(Title, fontsize=8)
     axes[0].legend(fontsize=10)
     axes[1].legend(fontsize=10)
     fig.subplots_adjust(hspace=0.02)
@@ -345,7 +527,8 @@ def PlotAstroAL(data, soln=None, trace=None, outdir=None, label='',
     Parameters
     ----------
     data : pandas.DataFrame
-        Epoch astrometry from load_epoch_astrometry. The columns t_jyear,
+        Epoch astrometry from load_dr4prerelease_epoch_astrometry or
+        load_dr4_epoch_astrometry. The columns t_jyear,
         w, w_err and (for binning) transit_id are read.
     soln, trace : dict or pymc3.MultiTrace, optional
         Give exactly one. Must contain ModelKey, and OrbitKey too when
@@ -411,7 +594,7 @@ def PlotAstroAL(data, soln=None, trace=None, outdir=None, label='',
                               ymodel_sigma=YSigma,
                               Title=Title, Xlabel="Time [Julian year]",
                               Ylabel=Ylabel, Ymodellabel=Ymodellabel,
-                              ResidScale=1.0, ResidUnits='mas')
+                              ResidScale=1.0, ResidUnits='mas', yerr=wErr)
  
     # Epoch weighted means over the top, on both panels. The upper panel
     # bins whatever is being displayed there (the abscissa, or the
@@ -428,7 +611,8 @@ def PlotAstroAL(data, soln=None, trace=None, outdir=None, label='',
         tB, rB, eB = BinByEpoch(t, wObs - w_med, wErr, EpochID)
         axes[1].errorbar(tB, rB, yerr=eB, fmt='o', ms=4, color='r', capsize=2,
                          lw=1.2, zorder=5,
-                         label='epoch mean, RMS {:.3f} mas'.format(np.nanstd(rB)))
+                         label='epoch mean, RMS {:.3f} mas, median error {:.3f} mas'.format(
+                             np.nanstd(rB), np.nanmedian(eB)))
         axes[0].legend(fontsize=10)
         axes[1].legend(fontsize=10)
  
@@ -484,7 +668,7 @@ def BinSkyByEpoch(t, RA, Dec, wErr, EpochID):
 
 def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
                  EpochKey='transit_id', NDraws=40, SavePlot=False,
-                 MakePlots=False, Title=None):
+                 MakePlots=False, Title=None, ModelSuffix='SS', ModelLabel='Single Star'):
     """
     Four panels: motion on the sky, single-star AL residuals, astrometric
     orbit, binary-star AL residuals. Drops to 1x2 when w_BSModel is absent.
@@ -499,12 +683,14 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
     Parameters
     ----------
     data : pandas.DataFrame
-        Epoch astrometry from load_epoch_astrometry; t_jyear, w, w_err
+        Epoch astrometry from load_dr4prerelease_epoch_astrometry or
+        load_dr4_epoch_astrometry; t_jyear, w, w_err
         and transit_id are read.
     soln, trace : dict or pymc3.MultiTrace, optional
-        Give exactly one. Both cases need RA_model_SS, Dec_model_SS and
-        w_SSModel. A single-star result additionally needs RA_data_SS
-        and Dec_data_SS; a binary result needs RA_model_BS,
+        Give exactly one. Both cases need RA_model_<ModelSuffix>,
+        Dec_model_<ModelSuffix> and w_<ModelSuffix>Model. A result
+        without an orbit additionally needs RA_data_<ModelSuffix> and
+        Dec_data_<ModelSuffix>; a binary result needs RA_model_BS,
         Dec_model_BS, RA_data_BS, Dec_data_BS, RA_orbit_grid,
         Dec_orbit_grid and w_BSModel.
     outdir, label, SavePlot, MakePlots, Title
@@ -518,6 +704,14 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         in the orbit panel. Applies to a trace only. The draws are chosen
         with np.random.choice and are not seeded, so the faint curves
         differ between runs on the same trace.
+    ModelSuffix, ModelLabel : str, optional
+        The proper-motion track (without any orbit) whose curve and
+        residuals are drawn: the keys RA_model_<ModelSuffix>,
+        Dec_model_<ModelSuffix>, w_<ModelSuffix>Model and, for a result
+        without an orbit, RA_data_<ModelSuffix> and Dec_data_<ModelSuffix>,
+        labelled ModelLabel. Default 'SS' and 'Single Star'; 'Accel' and
+        'Acceleration' for the models with an acceleration (Accel,
+        AccelBinary, AccelBinaryRV).
 
     Returns
     -------
@@ -545,13 +739,14 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         Chi2 = np.nansum((Resid / wErr) ** 2)
         NData = int(np.sum(np.isfinite(Resid)))
         Ax.errorbar(t, Resid, yerr=wErr, fmt='.k', ms=3, alpha=VisitAlpha,
-                    label="RMS {:.2f} mas, chi2/N = {:.2f}".format(
-                        np.nanstd(Resid), Chi2 / max(NData, 1)))
+                    label="RMS {:.2f} mas, median error {:.2f} mas, chi2/N = {:.2f}".format(
+                        np.nanstd(Resid), np.nanmedian(wErr), Chi2 / max(NData, 1)))
         if DoBin:
             tB, yB, eB = BinByEpoch(t, Resid, wErr, EpochID)
             Ax.errorbar(tB, yB, yerr=eB, fmt='o', ms=4, color='k', capsize=2,
                         lw=1.2, zorder=5,
-                        label="epoch mean, RMS {:.3f} mas".format(np.nanstd(yB)))
+                        label="epoch mean, RMS {:.3f} mas, median error {:.3f} mas".format(
+                            np.nanstd(yB), np.nanmedian(eB)))
         Ax.axhline(0, color='0.5', lw=0.8)
         Ax.set_xlabel("Time [Julian year]")
         Ax.set_ylabel("Residual [mas]")
@@ -561,9 +756,9 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
     # Only the medians are needed here: the sky panels draw curves and
     # points rather than shaded bands, so the percentile edges that
     # GetModel returns for a trace are discarded.
-    RA_SS, _, _ = GetModel('RA_model_SS', soln, trace)
-    Dec_SS, _, _ = GetModel('Dec_model_SS', soln, trace)
-    w_SS, _, _ = GetModel('w_SSModel', soln, trace)
+    RA_SS, _, _ = GetModel('RA_model_' + ModelSuffix, soln, trace)
+    Dec_SS, _, _ = GetModel('Dec_model_' + ModelSuffix, soln, trace)
+    w_SS, _, _ = GetModel('w_' + ModelSuffix + 'Model', soln, trace)
  
     if HasBinary:
         RA_BS, _, _ = GetModel('RA_model_BS', soln, trace)
@@ -575,8 +770,8 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         w_BS, _, _ = GetModel('w_BSModel', soln, trace)
         fig, axes = plt.subplots(2, 2, figsize=(13, 10))
     else:
-        RAd, _, _ = GetModel('RA_data_SS', soln, trace)
-        Decd, _, _ = GetModel('Dec_data_SS', soln, trace)
+        RAd, _, _ = GetModel('RA_data_' + ModelSuffix, soln, trace)
+        Decd, _, _ = GetModel('Dec_data_' + ModelSuffix, soln, trace)
         fig, axes = plt.subplots(1, 2, figsize=(13, 5))
         axes = np.array([axes])
  
@@ -586,7 +781,7 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
         RAb, Decb = BinSkyByEpoch(t, RAd, Decd, wErr, EpochID)
         Ax.plot(RAb, Decb, 'ok', ms=4, zorder=5,
                 label="{} epochs, weighted mean".format(len(RAb)))
-    Ax.plot(RA_SS[Order], Dec_SS[Order], '-r', lw=1.2, label="Single Star Model")
+    Ax.plot(RA_SS[Order], Dec_SS[Order], '-r', lw=1.2, label="{} Model".format(ModelLabel))
     if HasBinary:
         Ax.plot(RA_BS[Order], Dec_BS[Order], '-b', lw=1.2, label="Binary Star Model")
     Ax.set_xlabel(r"$\Delta\alpha\cos(\delta)$ [mas]")
@@ -595,7 +790,7 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
     Ax.invert_xaxis()
     Ax.legend(loc='best', fontsize=10)
  
-    ResidPanel(axes[0, 1], wObs - w_SS, "Single star model AL residuals")
+    ResidPanel(axes[0, 1], wObs - w_SS, "{} model AL residuals".format(ModelLabel))
  
     if HasBinary:
         Ax = axes[1, 0]
@@ -627,7 +822,11 @@ def PlotAstroSky(data, soln=None, trace=None, outdir=None, label='',
  
     if Title is None:
         Title = "{} Fit for {}".format(ResultType, label)
-    fig.suptitle(Title)
+    # Smaller type for a long title, such as the LOO lines of several models
+    if Title.count('\n') >= 6:
+        fig.suptitle(Title, fontsize=9)
+    else:
+        fig.suptitle(Title)
     fig.tight_layout()
     if SavePlot and outdir is not None:
         fig.savefig(os.path.join(outdir, 'AstroSky_{}_{}.png'.format(label, ResultType)), dpi=300)

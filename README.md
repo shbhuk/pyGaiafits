@@ -7,22 +7,25 @@ Publicly released alongside the manuscript "A Joint Study of Epoch Astrometry an
 
 # Overview
 
-`xo_Astrometry.py` fits Gaia DR4 pre-release epoch astrometry — the per-CCD
-along-scan (AL) abscissae — for a single source, using PyMC3 and `exoplanet`.
-It always fits a 5-parameter single-star model first, then optionally adds a
-Keplerian photocentre orbit and a jointly-fit radial velocity model, seeded
-from the single-star MAP solution. In the joint fit the RV semi-amplitude is by
-default derived from the astrometric photocentre amplitude, so one orbit
-describes both datasets self-consistently. Each stage is MAP-optimized and then
-sampled with NUTS. For larger expected astrometric amplitudes, the script can be modified 
-to directly jump to a binary fit without the initial single-star solution.
+`xo_Astrometry.py` fits Gaia DR4 epoch astrometry (the per-CCD along-scan (AL)
+abscissae) for a single source, optionally jointly with radial velocities,
+using PyMC3 and `exoplanet`. It always fits a 5-parameter single-star model
+first, then any of the other models you ask for: a proper-motion acceleration,
+a Keplerian photocentre orbit, both, and either orbit model fitted jointly with
+radial velocities. Each is started from the single-star MAP solution,
+MAP-optimized, then sampled with NUTS, and compared with the single-star model
+by PSIS-LOO. In the joint fits the RV semi-amplitude is by default derived from
+the astrometric photocentre amplitude, so one orbit describes both datasets
+self-consistently.
 
 Only the along-scan direction enters the likelihood; the across-scan
-measurements are not used. These are typically only relevant for bright stars for Gaia.
+measurements are not used. These are typically only relevant for bright stars for Gaia
+(G < 13).
 
-Upon release of Gaia DR4, we will update this repository to directly query DR4 astrometry
-and potentially also allow for the use of across-scan astrometric measurements 
-(typically G < 13).
+The script reads the Gaia DR4 epoch astrometry as the archive's `.fits` files
+or as `.h5` files from Bhumi, and the DR4 pre-release VOTable used in the
+paper. `Code/BatchRuns/` runs the same fits for many stars on a SLURM cluster;
+see its README.
 
 
 # Setup
@@ -61,17 +64,19 @@ Then you will follow the instructions below and clone this GitHub repository. Se
 
 ## Directory Structure
 You need to have a `DataParentDirectory` with a separate directory for each star (e.g. `Gaia4`, etc.), and then point to this path in 
-`Code/Config.py`. The scripts will refer to `DataParentDirectory` for the astrometry dataset for DR4 pre-release, but can be changed later for DR4. 
-I suggest using this same directory for the RV data files too, but technically the RV file can be stored anywhere.
+`Code/Config.py`. Each star's directory holds its config file, which names the star's astrometry and RV files
+(see [Input data](#input-data)). I suggest keeping the data files in the star's directory too, but they can be anywhere.
 
 ```
 pyGaiafits
 |   Code
+|   |   BatchRuns                 # batch runs over many stars (SLURM), see its README
 
 
 DataParentDirectory # Point to this path in Code/Config.py
-    GAIA_DR4_PRERELEASE_EPOCH_ASTROMETRY_RAW.xml
 |   Star1Name   
+|   |   Star1Name_config.txt      # data files, stellar mass, priors
+|   |   EPOCH_ASTROMETRY_Gaia_DR4_<source_id>.fits
 |   |   RV_timeseries.csv
 |   Star2Name
 ....
@@ -83,51 +88,75 @@ Run from the repository root (or anywhere — the script puts its own directory
 on `sys.path`):
 
 ```
-# 5-parameter single-star fit
-python Code/xo_Astrometry.py --StarName Gaia4 --SOURCE_ID 1457486023639239296 --RunName SingleStarFit --Analysis Single
+# 5-parameter single-star fit (the default)
+python Code/xo_Astrometry.py --StarName Gaia4 --RunName SingleStarFit
 
-# single star + astrometric orbit
-python Code/xo_Astrometry.py --StarName Gaia4 --SOURCE_ID 1457486023639239296 --RunName BinaryStarFit --Analysis Binary
+# single star, then single star + acceleration
+python Code/xo_Astrometry.py --StarName Gaia4 --RunName AccelFit --Analysis Accel
 
-# the above, fit jointly with radial velocities
-python Code/xo_Astrometry.py --StarName Gaia4 --SOURCE_ID 1457486023639239296 \
-    --RunName BinaryStarAstroRVFit --Analysis "Binary+RV" --rv-csv "Data/Gaia4/Gaia4b_GummiHARPSN_HPF2026.csv"
+# single star, then astrometric orbit without and with an acceleration
+python Code/xo_Astrometry.py --StarName Gaia4 --RunName OrbitFits --Analysis Binary,AccelBinary
+
+# single star, then the orbit fit jointly with radial velocities (RV file named in the config)
+python Code/xo_Astrometry.py --StarName Gaia4 --RunName BinaryStarAstroRVFit --Analysis BinaryRV
+
+# the same with the RV semi-amplitude sampled on its own, as a consistency check
+python Code/xo_Astrometry.py --StarName Gaia4 --RunName JointFitFreeK --Analysis BinaryRV --DeriveKfromA0 False
 ```
 
-| Argument | Required | Description |
+| Argument | Default | Description |
 | --- | --- | --- |
-| `--SOURCE_ID` | no | Gaia `source_id` to fit. If it is not in the input VOTable the script exits and lists the `source_id`s that are. |
-| `--StarName` | no | Label for the output directory and filenames. |
-| `--RunName` | no | Descriptive subdirectory name for individual runs. |
-| `--Analysis` | no | One of `Single`, `Binary`, `Binary+RV`. Defaults to `Binary`. |
-| `--rv-csv` | for `Binary+RV` | Path to the combined RV file. |
+| `--StarName` | `Gaia4` | Star directory in `DataParentDirectory`; its config is `<StarName>/<StarName>_config.txt`. |
+| `--RunName` | `TestBinaryFit` | Name of the run, part of the result directory's name. |
+| `--Analysis` | `Single` | The models to fit besides `Single`, which always runs first, comma-separated (no spaces, or quote the list): any of `Accel`, `Binary`, `BinaryRV`, `AccelBinary`, `AccelBinaryRV` (`Binary+RV` is read as `BinaryRV`). `Single` fits the single-star model only. |
+| `--GuessOrbit` | `True` | `True` starts the orbit from the Thiele-Innes grid search in `xo_utils.scan_orbit_init`; `False` from default values. The priors are the same either way. |
+| `--DeriveKfromA0` | `True` | `True` derives the RV semi-amplitude from the photocentre orbit; `False` samples it on its own. Only used by the RV models. |
 
-Anything left out falls back to the defaults set near the top of the script,
-which are currently Gaia-4 (`Gaia4`, `1457486023639239296`).
+The defaults are set near the top of the script.
 
-## Analysis modes
+## Models
 
-- **`Single`** — position offsets (`dRA`, `dDec`), proper motions (`PMRA`,
-  `PMDec`), parallax, and an excess along-scan jitter term.
-- **`Binary`** — the above plus a photocentre orbit in Campbell elements
-  (P, a0, e, omega, Omega, i, T_peri), with the Thiele-Innes constants
-  (A, B, F, G) recorded as derived quantities. The orbit is seeded by default
-  from the Thiele-Innes grid search in `xo_utils.scan_orbit_init`.
-- **`Binary+RV`** — the above plus an RV model sharing (P, T_peri, e, omega)
-  with the astrometric orbit. By default the RV semi-amplitude is *derived*
-  from that same orbit as `K = 2 pi a0 sin(i) / (P sqrt(1 - e^2))`, with a0
-  converted from mas to au by the parallax, so a single Keplerian describes
-  both datasets and the companion mass follows from one orbit rather than from
-  two separately-measured amplitudes. Setting `DeriveKfromA0 = False` samples K
+| Model | Single star + |
+| --- | --- |
+| `Single` | — |
+| `Accel` | acceleration |
+| `Binary` | photocentre orbit |
+| `BinaryRV` | photocentre orbit + radial velocities |
+| `AccelBinary` | acceleration + photocentre orbit |
+| `AccelBinaryRV` | acceleration + photocentre orbit + radial velocities |
+
+The models run in this order whatever order they are listed in.
+
+- **Single star** — position offsets (`dRA`, `dDec`), proper motions (`PMRA`,
+  `PMDec`), parallax, and an excess along-scan jitter term. The perspective
+  acceleration follows from the systemic RV (`st_radv`) in the config.
+- **Acceleration** — a constant proper-motion acceleration (`AccRA`, `AccDec`,
+  mas/yr²), as in Gaia's 7-parameter solutions: the signature of a companion
+  with a period much longer than the data.
+- **Photocentre orbit** — Campbell elements (P, a0, e, omega, Omega, i,
+  T_peri), with the Thiele-Innes constants (A, B, F, G) recorded as derived
+  quantities. The orbit is seeded by default from the Thiele-Innes grid search
+  in `xo_utils.scan_orbit_init`, which sets only the starting values, never the
+  priors. An orbit much longer than the data mimics an acceleration, so in the
+  `AccelBinary` models the default period prior and the grid search stop at one
+  observing baseline (`AccelBinaryMaxPeriodBaselines`), and the grid search
+  runs on the astrometry with a least-squares acceleration taken out.
+- **Radial velocities** — an RV model sharing (P, T_peri, e, omega) with the
+  astrometric orbit. By default the RV semi-amplitude is *derived* from that
+  same orbit as `K = 2 pi a0 sin(i) / (P sqrt(1 - e^2))`, with a0 converted
+  from mas to au by the parallax, so a single Keplerian describes both datasets
+  and the companion mass follows from one orbit rather than from two
+  separately-measured amplitudes. `--DeriveKfromA0 False` samples K
   independently instead, leaving the astrometric and spectroscopic amplitudes
-  free to be compared. A per-instrument offset and jitter and a shared
-  quadratic systemic trend are fit alongside in both cases.
+  free to be compared. A per-instrument offset and jitter and a shared systemic
+  trend (none, linear or quadratic, `rvtrenddegree` in the config) are fit
+  alongside in both cases.
 
 Deriving K from a0 assumes the photocentre traces the primary's orbit
 (a0 = a1, i.e. a flux ratio beta = 0), which holds for a dark companion. The
-suggested sequence is therefore to fit once with `DeriveKfromA0 = False` and
+suggested sequence is therefore to fit once with `--DeriveKfromA0 False` and
 confirm that the independently-fit astrometric and spectroscopic amplitudes
-agree, then with `DeriveKfromA0 = True` for the final self-consistent
+agree, then with `--DeriveKfromA0 True` for the final self-consistent
 parameters. The photocentre semi-major axis is reported in both mas (`a0_mas`)
 and au (`a0_au`).
 
@@ -138,30 +167,39 @@ longitude of ascending node, on the convention used by the Gaia NSS tables.
 
 The astrometry alone cannot determine them. The along-scan model is invariant
 under (omega, Omega) → (omega + 180°, Omega + 180°), which traces an identical
-path on the sky and reverses only the line-of-sight motion — so `Binary`
-constrains the pair only up to that flip, while in `Binary+RV` the radial
-velocities break it.
+path on the sky and reverses only the line-of-sight motion — so `Binary` and
+`AccelBinary` constrain the pair only up to that flip, while in the RV models
+the radial velocities break it (their MAP optimization starts from both and
+keeps the better one).
 
 # Input data
 
-`DataParentDirectory` in `Code/Config.py` can point anywhere. Two things are
-read from it:
+`DataParentDirectory` in `Code/Config.py` can point anywhere. Each star has a
+directory `DataParentDirectory/<StarName>/`, which must exist (only the run
+subdirectory inside it is created) and holds the config file
+`<StarName>_config.txt`. The config names the astrometry and RV files
+(relative to the star's directory unless given as absolute paths) and holds the
+stellar mass, the systemic RV and any priors. Every setting, with its default,
+is listed in `Data/Gaia4/Gaia4_config.txt`; the config is read and checked
+before any fit, and an unknown option in `[Planet]` or `[Acceleration]` stops the run.
 
 ```
-DataParentDirectory/
-├── GAIA_DR4_PRERELEASE_EPOCH_ASTROMETRY_RAW.xml   # epoch astrometry, all sources in one file. 
-└── <StarName>/                                    # must exist; outputs are written here
+[Stellar]       st_mass, st_masserr1 (required); st_radv (optional)
+[Astrometry]    astrometry_filepath (required); source_id (pre-release VOTable only)
+[RV]            rv_filepath, rvtrenddegree (required for the RV models)
+[Planet]        optional priors on the orbit (Normal or Uniform), e.g. a period range
+[Acceleration]  optional priors on AccRA, AccDec
 ```
 
-The epoch-astrometry file is a single VOTable (BINARY2) holding every source;
-one row per field-of-view transit, with per-CCD quantities stored as
-variable-length arrays. It is read with `astropy` when available and with a
-dependency-free BINARY2 reader otherwise. 
-For Gaia DR4 (post December 2026) the data file and reader function should be updated.
+The astrometry file can be
 
-`<StarName>/` is **not** created automatically — only the run subdirectory
-inside it is, so create the per-star directory before the first run for a new
-target.
+- a Gaia DR4 archive epoch-astrometry `.fits` file or a Bhumi `.h5` file, one
+  per source; or
+- the DR4 pre-release VOTable (BINARY2) holding every source, one row per
+  field-of-view transit with per-CCD quantities stored as variable-length
+  arrays, read with `astropy` when available and with a dependency-free
+  BINARY2 reader otherwise. The config must then also give the star's
+  `source_id`.
 
 ## RV file format
 
@@ -180,23 +218,37 @@ Per-instrument offsets and jitters are fit for each distinct `inst` value.
 ## Example data
 
 `Data/` in this repository is a working example, not a required location: the
-VOTable holds 12 sources, and `Data/Gaia4/Gaia4b_GummiHARPSN_HPF2026.csv`
+pre-release VOTable holds 12 sources, and `Data/Gaia4/Gaia4b_GummiHARPSN_HPF2026.csv`
 holds 44 RVs of Gaia-4 from four instruments (HARPS-N, HPF, NEID, FIES).
-Point `DataParentDirectory` at it to reproduce the published fit.
+`Data/Gaia4/Gaia4_config.txt` names the Gaia DR4 archive file
+`EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits`, which is not included;
+to use the VOTable instead, set in the config
+
+```
+[Astrometry]
+astrometry_filepath = ../GAIA_DR4_PRERELEASE_EPOCH_ASTROMETRY_RAW.xml
+source_id = 1457486023639239296
+```
+
+Point `DataParentDirectory` at `Data/` to reproduce the published fit.
 
 # Outputs
 
-Written to `<DataParentDirectory>/<StarName>/<RunName>/`:
+Written to `<DataParentDirectory>/<StarName>/<Prefix>_<RunName>_<StarName>/`,
+where `Prefix` is `NSS_wRV_` with an RV model, else `NSS_` with an orbit, else
+`SSAccel_` with `Accel`, else `SS_`. Below, `<Run>` is that directory's name.
 
 | File | Contents |
 | --- | --- |
-| `Plots_<RunName>.pdf` | orbit initialization, MAP and MCMC along-scan and sky plots, posterior summary table, trace plot, and the RV figures when RVs are fit |
-| `ChainSummary_<RunName>.csv` | posterior summary table |
-| `MCMC_Samples.csv` | posterior samples of the summarized parameters |
-| `TraceFigure.png` | trace plot as images |
-| `CornerPlot.png` | corner plot |
+| `<StarName>_config_<Run>.txt` | copy of the config used |
+| `xo_Astrometry_<Run>.py` | copy of the script as run |
+| `Plots_<Run>.pdf` | for each model: orbit-grid initialization (once per grid search), MCMC along-scan and sky plots, posterior summary table, trace plot, and the RV figures when RVs are fit |
+| `LOO_<Run>.csv` | PSIS-LOO of every model and likelihood term (and per transit for the astrometry), with the per-point values, for comparing models on the same data |
+| `ChainSummary_<Model>_<Run>.csv` | posterior summary table of each model |
+| `MCMC_Samples_<Model>.csv` | posterior samples of each model's parameters |
+| `CornerPlot_<Model>.png` | corner plot of each model |
 
-Re-running the same mode on the same star reuses the directory and overwrites
+Re-running with the same `RunName` reuses the directory and overwrites
 these files.
 
 # Settings not exposed on the command line
@@ -205,12 +257,12 @@ Edit these near the top of `xo_Astrometry.py`:
 
 | Name | Default | Effect |
 | --- | --- | --- |
-| `GuessOrbit` | `True` | Seed the orbit from the grid search rather than from broad uninformative priors. |
-| `LinRVTrend` | `False` | `True` fits a linear systemic RV trend; `False` fits linear + quadratic. |
-| `DeriveKfromA0` | `True` | Derive the RV semi-amplitude from a0, i, P and e, so one orbit fits the astrometry and RVs together. `False` samples K independently, for use as a consistency check. Only used in `Binary+RV`. |
 | `Nchains` | `3` | NUTS chains, and the number of cores requested. |
+| `MaxEccentricity` | `0.99` | Upper limit on the eccentricity (`exoplanet`'s Kepler solver fails at e = 1). |
+| `AccelBinaryMaxPeriodBaselines` | `1.0` | In the `AccelBinary` models, without a Uniform `pl_orbper` prior in the config, the period prior and the grid search stop at this many observing baselines. |
+| `AccelerationPriorSd` | `10.0` | Width (mas/yr²) of the default Normal priors on `AccRA` and `AccDec`, centred on 0. |
 
-Sampling uses `tune=3000`, `draws=1500` per chain and dominates the runtime.
+Sampling uses `tune=3000`, `draws=2000` per chain and dominates the runtime.
 
 
 # Citation
