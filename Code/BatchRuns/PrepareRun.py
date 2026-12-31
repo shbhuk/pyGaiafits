@@ -192,7 +192,7 @@ for SourceId in Run['SourceIds']:
             Row['period_min'], Row['period_max'] = float(StarConfig['Planet']['pl_orbper_1']), float(StarConfig['Planet']['pl_orbper_2'])
 
     if Run['Analysis'] == 'Auto':
-        Row['Analysis'] = 'BinaryRV' if Row['has_rv_file'] else 'Binary'
+        Row['Analysis'] = 'Accel,BinaryRV,AccelBinaryRV' if Row['has_rv_file'] else 'Accel,Binary,AccelBinary'
     elif any(Name.endswith('RV') for Name in ModelsOfAnalysis(Run['Analysis'])) and not Row['has_rv_file']:
         Row['status'] = 'skipped: Analysis {} but no RVs (no [RV] section with an existing RV file, nor usable RV bank RVs)'.format(Run['Analysis'])
         ConfigWrites.pop(ConfigPath, None)
