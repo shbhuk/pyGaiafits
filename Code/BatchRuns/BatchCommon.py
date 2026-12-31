@@ -49,8 +49,8 @@ MinimumRVsPerInstrument = 2
 RVTrendDegree = 0
 ExcludedFromRVFits = {'2603090003484152064': 'GJ 876: several known planets; the model fits one orbit'}
 
-# Result-folder prefixes of xo_Astrometry.py (see ResultPrefix)
-ResultPrefixes = ('SS_', 'SSAccel_', 'NSS_', 'NSS_wRV_')
+# Result-folder prefixes of runs made before 2026 December 31 (see ResultFolderNames)
+OldResultPrefixes = ('SS_', 'SSAccel_', 'NSS_', 'NSS_wRV_')
 # The models xo_Astrometry.py can fit, in the order it fits them (its ModelOrder)
 ModelOrder = ['Single', 'Accel', 'Binary', 'BinaryRV', 'AccelBinary', 'AccelBinaryRV']
 
@@ -121,20 +121,15 @@ def ModelsOfAnalysis(Analysis):
     return [Name for Name in ModelOrder if Name == 'Single' or Name in RequestedModels]
 
 
-def ResultPrefix(Analysis):
+def ResultFolderNames(RunName, StarName):
     """
-    Prefix of the result folder <Prefix>_<RunName>_<StarName> that
-    xo_Astrometry.py makes for --Analysis Analysis, as it decides it: NSS_wRV_
-    with an RV model, else NSS_ with an orbit, else SSAccel_ with Accel, else SS_.
+    Names the result folder of a run can have in Data/<StarName>/:
+    <RunName>_<StarName>, as xo_Astrometry.py names it now, then the names
+    of runs made before 2026 December 31, <Prefix>_<RunName>_<StarName>.
 
-    Written by Claude AI Opus 5.5 on prompting by SK on 2026 December 15; models list 2026 December 28
+    Written by Claude AI Fable 5.2 on prompting by SK on 2026 December 31
     """
-    Models = ModelsOfAnalysis(Analysis)
-    if any(Name.endswith('RV') for Name in Models):
-        return 'NSS_wRV_'
-    if any('Binary' in Name for Name in Models):
-        return 'NSS_'
-    return 'SSAccel_' if any(Name.startswith('Accel') for Name in Models) else 'SS_'
+    return ['{}_{}'.format(RunName, StarName)] + ['{}_{}_{}'.format(Prefix, RunName, StarName) for Prefix in OldResultPrefixes]
 
 
 def SetPeriodPrior(ConfigText, PeriodMin, PeriodMax, SourceName):

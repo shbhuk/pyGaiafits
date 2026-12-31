@@ -282,9 +282,8 @@ Point `DataParentDirectory` at `Data/` to reproduce the published fit.
 
 # Outputs
 
-Written to `<DataParentDirectory>/<StarName>/<Prefix>_<RunName>_<StarName>/`,
-where `Prefix` is `NSS_wRV_` with an RV model, else `NSS_` with an orbit, else
-`SSAccel_` with `Accel`, else `SS_`. Below, `<Run>` is that directory's name.
+Written to `<DataParentDirectory>/<StarName>/<RunName>_<StarName>/`. Below,
+`<Run>` is that directory's name.
 
 | File | Contents |
 | --- | --- |

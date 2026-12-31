@@ -49,7 +49,7 @@ import pandas as pd
 
 from BatchCommon import (DataParentDirectory, MasterCsvPath, StellarMassColumn, RadialVelocityColumn,
                          FractionalStellarMassError, H5Directory, FillerStellarMass, FillerStellarMassError,
-                         FillerRadialVelocity, ReadRun, ModelsOfAnalysis, ResultPrefix, ReadFillerFlags, SetPeriodPrior,
+                         FillerRadialVelocity, ReadRun, ModelsOfAnalysis, ReadFillerFlags, SetPeriodPrior,
                          MinimumRVsPerInstrument, RVTrendDegree, ExcludedFromRVFits)
 
 Run = ReadRun(sys.argv[1])
@@ -210,7 +210,7 @@ for SourceId in Run['SourceIds']:
         ConfigWrites.pop(ConfigPath, None)
         RVWrites.pop(os.path.join(StarDirectory, StarName + '_RVs.csv'), None)
         continue
-    StarListLines.append('{} {} {}_{}_{} {}'.format(StarName, Row['Analysis'], ResultPrefix(Row['Analysis']), Run['RunName'], StarName,
+    StarListLines.append('{} {} {}_{} {}'.format(StarName, Row['Analysis'], Run['RunName'], StarName,
                                                     ModelsOfAnalysis(Row['Analysis'])[-1]))
 
 Preparation = pd.DataFrame(Rows)

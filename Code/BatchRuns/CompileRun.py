@@ -1,6 +1,6 @@
 """
 Status and results of a batch run, one row per result folder
-<Prefix>_<RunName>_<StarName>, into Results/<RunName>/.
+<RunName>_<StarName>, into Results/<RunName>/.
 
 Usage (in Code/BatchRuns; any time, also while the run goes on):
     python CompileRun.py <RunName>                     the stars of StarList_<RunName>.txt (PrepareRun.py)
@@ -44,7 +44,7 @@ import numpy as np
 import pandas as pd
 import astropy.units as u
 
-from BatchCommon import pwd, DataParentDirectory, ResultsParentDirectory, ResultPrefixes, ReadRun
+from BatchCommon import pwd, DataParentDirectory, ResultsParentDirectory, ResultFolderNames, ReadRun
 
 Parser = argparse.ArgumentParser()
 Parser.add_argument('RunName')
@@ -59,7 +59,7 @@ Suffix = '_' + os.path.splitext(os.path.basename(Arguments.stars))[0] if Argumen
 Preparation = None
 if Arguments.all_stars:
     StarNames = sorted(Entry.name for Entry in os.scandir(DataParentDirectory) if Entry.is_dir() and any(
-        os.path.isdir(os.path.join(Entry.path, '{}_{}_{}'.format(Prefix, RunName, Entry.name))) for Prefix in ResultPrefixes))
+        os.path.isdir(os.path.join(Entry.path, Name)) for Name in ResultFolderNames(RunName, Entry.name)))
 elif Arguments.stars:
     with open(Arguments.stars) as IdFile:
         StarNames = list(dict.fromkeys('GaiaDR4_' + re.findall(r'\d+', Line.split('#')[0])[-1]
@@ -126,23 +126,22 @@ def PairedDifference(PointwiseA, PointwiseB):
 Rows = []
 for StarName in StarNames:
     StarDirectory = os.path.join(DataParentDirectory, StarName)
-    ResultFolders = [(Prefix, '{}_{}_{}'.format(Prefix, RunName, StarName)) for Prefix in ResultPrefixes
-                     if os.path.isdir(os.path.join(StarDirectory, '{}_{}_{}'.format(Prefix, RunName, StarName)))]
-    for Prefix, ResultFolder in ResultFolders or [(None, '')]:
+    ResultFolders = [Name for Name in ResultFolderNames(RunName, StarName) if os.path.isdir(os.path.join(StarDirectory, Name))]
+    for ResultFolder in ResultFolders or ['']:
         Row = dict(StarName=StarName, source_id=StarName.replace('GaiaDR4_', ''), ResultFolder=ResultFolder, status='')
         if Preparation is not None and StarName in Preparation.index:
             for Column in ('Analysis', 'st_mass_source', 'st_radv_source', 'config'):
                 Row[Column] = Preparation.loc[StarName, Column]
         ResultDirectory = os.path.join(StarDirectory, ResultFolder)
-        if Prefix and os.path.isfile(os.path.join(ResultDirectory, 'Plots_{}.pdf'.format(ResultFolder))):
+        if ResultFolder and os.path.isfile(os.path.join(ResultDirectory, 'Plots_{}.pdf'.format(ResultFolder))):
             Row['status'] = 'finished'
         elif StarName in JobStates:
             Row['status'] = JobStates[StarName].lower()
         else:
             Reason = EndReason(StarName)
-            Row['status'] = 'ended unfinished: ' + Reason if Reason else ('not started' if not Prefix else 'ended unfinished: no log of this run')
+            Row['status'] = 'ended unfinished: ' + Reason if Reason else ('not started' if not ResultFolder else 'ended unfinished: no log of this run')
         Rows.append(Row)
-        if not Prefix:
+        if not ResultFolder:
             continue
 
         LooPath = os.path.join(ResultDirectory, 'LOO_{}.csv'.format(ResultFolder))

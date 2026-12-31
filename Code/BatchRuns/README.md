@@ -44,7 +44,7 @@ python CompileRun.py DR4Test --pdfs     # ... and copies the PDFs
 
 Everything a run writes, apart from the fits themselves, goes to `pyGaiafits/Results/<RunName>/`:
 `StarList_<RunName>.txt`, `Preparation_<RunName>.csv`, `Submitted_<time>.txt`, `MasterResults_<RunName>.csv`, `Pdfs/`.
-The fits go to `Data/<StarName>/<Prefix>_<RunName>_<StarName>/`, as before.
+The fits go to `Data/<StarName>/<RunName>_<StarName>/`. Runs made before 2026 December 31 have a prefix (`NSS_`, `NSS_wRV_`, `SSAccel_`, `SS_`) in front; `CompileRun.py` finds both.
 
 ## Compiling any set of stars
 

@@ -116,9 +116,8 @@ Data/Gaia4/Gaia4_config.txt. The config is read and checked before any fit.
 
 Outputs
 -------
-In <DataParentDirectory>/<StarName>/<Prefix>_<RunName>_<StarName>/, where
-Prefix is NSS_wRV_ with an RV model, else NSS_ with an orbit, else SSAccel_
-with Accel, else SS_ (below, <RunName> is this full name):
+In <DataParentDirectory>/<StarName>/<RunName>_<StarName>/ (below, <RunName>
+is this full name):
 
     <StarName>_config_<RunName>.txt         copy of the config used
     xo_Astrometry_<RunName>.py              copy of this script as run
@@ -260,15 +259,6 @@ print("Models to fit: " + ", ".join(ModelsToRun))
 FitAccel = any(Name.startswith('Accel') for Name in ModelsToRun)
 FitBinary = any('Binary' in Name for Name in ModelsToRun)
 FitRV = any(Name.endswith('RV') for Name in ModelsToRun)
-
-if FitRV:
-    Prefix = 'NSS_wRV_'
-elif FitBinary:
-    Prefix = 'NSS_'
-elif FitAccel:
-    Prefix = 'SSAccel_'
-else:
-    Prefix = 'SS_'
 
 RunName = RunName + '_' + StarName
 print("RunName = ", RunName)
