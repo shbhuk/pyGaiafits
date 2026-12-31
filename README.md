@@ -111,6 +111,7 @@ python Code/xo_Astrometry.py --StarName Gaia4 --RunName JointFitFreeK --Analysis
 | `--Analysis` | `Single` | The models to fit besides `Single`, which always runs first, comma-separated (no spaces, or quote the list): any of `Accel`, `Binary`, `BinaryRV`, `AccelBinary`, `AccelBinaryRV` (`Binary+RV` is read as `BinaryRV`). `Single` fits the single-star model only. |
 | `--GuessOrbit` | `True` | `True` starts the orbit from the Thiele-Innes grid search in `xo_utils.scan_orbit_init`; `False` from default values. The priors are the same either way. |
 | `--DeriveKfromA0` | `True` | `True` derives the RV semi-amplitude from the photocentre orbit; `False` samples it on its own. Only used by the RV models. |
+| `--MaxMassRatio` | `1` | Largest companion mass allowed, in stellar masses. Sets the upper edge of the default `a0` prior (see "Companion mass limit"). Use a larger value for neutron stars or black holes, `0` for no limit. |
 
 The defaults are set near the top of the script.
 
@@ -159,6 +160,53 @@ confirm that the independently-fit astrometric and spectroscopic amplitudes
 agree, then with `--DeriveKfromA0 True` for the final self-consistent
 parameters. The photocentre semi-major axis is reported in both mas (`a0_mas`)
 and au (`a0_au`).
+
+## Companion mass limit
+
+Without a `pl_orba0` prior in the config, `a0` is uniform in log from 1e-5 mas
+up to the `a0` of a dark companion of `MaxMassRatio` stellar masses:
+
+    a0_max = parallax * (m_star * P^2)^(1/3) * q / (1 + q)^(2/3),   q = MaxMassRatio
+
+with `P` in years and `m_star` in solar masses, evaluated at the sampled
+period, parallax and stellar mass. Light from the companion only makes `a0`
+smaller, so no companion up to that mass is excluded. The default, 1, stops at
+a companion as massive as the star. This keeps the fit away from short
+periods that would need an impossibly heavy companion.
+
+To search for more massive companions, such as neutron stars or black holes:
+
+```
+python Code/xo_Astrometry.py --StarName Gaia4 --RunName HeavyCompanion --Analysis Binary --MaxMassRatio 100
+python Code/xo_Astrometry.py --StarName Gaia4 --RunName NoLimit --Analysis Binary --MaxMassRatio 0
+```
+
+`--MaxMassRatio 0` gives the earlier prior, `a0` up to 1000 mas. A `pl_orba0`
+prior in the config replaces the limit as well. Because the upper edge moves
+with the period, the prior on `a0` is narrower at short periods than at long
+ones.
+
+The limit uses the stellar mass in the config, through its cube root, so it is
+not sensitive to it: a mass 2 times too high loosens the limit by 26%. A mass
+that is too high (a young star or an unresolved pair, both brighter than a
+main-sequence star of their mass, or a placeholder of 1 Msun for an M dwarf)
+only loosens it. A mass that is too low (for example a subdwarf) tightens it
+and could exclude a real companion: use `--MaxMassRatio 0` for such stars.
+
+## Leaving out transits
+
+Repeated observations (same transit, time and position) are always removed.
+To leave out whole transits, list their `transit_id` values in the config:
+
+```
+[Astrometry]
+drop_transits = 69266602255218026, 71234567890123456
+```
+
+Each run prints the five transits furthest from a single-star least-squares
+fit, with their `transit_id`; none of them is removed unless listed.
+`ChainSummary` has a `mode` column next to `median` (centre of the fullest of
+50 histogram bins of the samples).
 
 ## Angle convention
 

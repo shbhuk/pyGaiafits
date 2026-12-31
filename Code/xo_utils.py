@@ -495,6 +495,35 @@ def _kepler_E(M: np.ndarray, e: float, max_iter: int = 100, tol: float = 1e-8) -
 # =============================================================================
 # MAIN INITIALIZATION FUNCTION
 # =============================================================================
+def posterior_mode(samples, bins=50):
+    """
+    Mode of a posterior: centre of the fullest of `bins` equal-width
+    histogram bins of the samples.
+
+    Written by Claude AI Fable 5.2 on prompting by SK on 2026 December 31
+    """
+    counts, edges = np.histogram(samples, bins=bins)
+    i = np.argmax(counts)
+    return 0.5 * (edges[i] + edges[i + 1])
+
+
+def print_largest_transit_residuals(data, n=5):
+    """
+    Print the n transits whose mean along-scan residual from a least-squares
+    single-star fit (position, parallax, proper motion) is largest. Nothing
+    is removed; the transit_id values can be put in drop_transits.
+
+    Written by Claude AI Fable 5.2 on prompting by SK on 2026 December 31
+    """
+    s, c = np.sin(data['Theta'].values), np.cos(data['Theta'].values)
+    A = np.column_stack([s, c, data['ParallaxFactorAl'].values, data['dt'].values * s, data['dt'].values * c])
+    weights = 1.0 / data['w_err'].values
+    coef = np.linalg.lstsq(A * weights[:, None], data['w'].values * weights, rcond=None)[0]
+    residual = pd.Series(data['w'].values - A @ coef).groupby(data['transit_id'].values).mean()
+    print("Largest mean residuals from a single-star least-squares fit (mas), by transit_id:")
+    print(residual.reindex(residual.abs().sort_values(ascending=False).index[:n]).round(3).to_string())
+
+
 def scan_orbit_init(data, map_soln=None, P_min=None, P_max=None, oversample=10.0,
                     top_k=5, MakePlot=True):
     """

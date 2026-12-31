@@ -19,6 +19,10 @@ st_masserr1 = 0.02
 # Relative to the Data/<StarName> folder unless given as an absolute path.
 astrometry_filepath = EPOCH_ASTROMETRY_Gaia_DR4_1457486023639239296.fits
 
+# Optional: transit_id values to leave out of the fit, comma separated.
+# Repeated observations are always removed.
+#drop_transits = 
+
 # Only for the DR4 pre-release VOTable (.xml): the star's source_id.
 #source_id = 1457486023639239296
 
@@ -63,7 +67,8 @@ pl_orbper_2 = 3000
 pl_orbper_testval = None
 
 # Photocentre semi-major axis a0 (mas) [not an archive label].
-# Default: uniform in log a0 from 1e-5 to 1000 mas.
+# Default: uniform in log a0 from 1e-5 mas to that of a dark companion of
+# --MaxMassRatio stellar masses (default 1; 0 gives 1e-5 to 1000 mas).
 #pl_orba0_priortype = Uniform
 #pl_orba0_1 = 1e-5
 #pl_orba0_2 = 1000

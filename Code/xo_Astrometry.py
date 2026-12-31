@@ -42,6 +42,19 @@ RV
     (DeriveKfromA0 True; assumes a dark companion, a0 = a1) or is sampled on
     its own (False) as a consistency check.
 
+Companion mass limit
+    The default a0 prior is uniform in log a0 from 1e-5 mas up to the a0 of a
+    dark companion of MaxMassRatio stellar masses (default 1) at the sampled
+    period, parallax and stellar mass. To search for more massive companions
+    (neutron stars, black holes) run with a larger --MaxMassRatio, or
+    --MaxMassRatio 0 for no limit; a pl_orba0 prior in the config also
+    replaces it.
+
+Transits
+    Repeated observations are removed. Transits listed in the config as
+    [Astrometry] drop_transits (transit_id values) are left out, and the five
+    transits furthest from a single-star least-squares fit are printed.
+
 Only the AL direction enters the likelihood; the across-scan measurements are
 not used.
 
@@ -151,7 +164,7 @@ except:
 print(pwd)
 sys.path.append(pwd)
 
-from xo_utils import FilterRVData, load_dr4prerelease_epoch_astrometry, load_dr4_epoch_astrometry, scan_orbit_init
+from xo_utils import FilterRVData, load_dr4prerelease_epoch_astrometry, load_dr4_epoch_astrometry, scan_orbit_init, posterior_mode, print_largest_transit_residuals
 from xo_ResultPlots import PlotRVCurve, PlotPhaseFoldedRV_MCMC, PlotAstroAL, PlotAstroSky
 from Config import DataParentDirectory
 
@@ -196,12 +209,25 @@ PriorLabels = {'Planet': ['pl_orbper', 'pl_orba0', 'pl_orbincl', 'pl_orbeccen', 
 #                   orbit, K = 2 pi a0 sin(i) / (P sqrt(1 - e^2)), assuming a
 #                   dark companion (a0 = a1); False samples K on its own, to
 #                   compare the two amplitudes. Only used by the RV models.
+#   MaxMassRatio  : largest companion mass allowed, in units of the stellar
+#                   mass. It sets the upper edge of the default a0 prior to
+#                   the a0 of a dark companion of that mass,
+#                       a0_max = parallax (m_star P^2)^(1/3) q / (1 + q)^(2/3),
+#                   with q = MaxMassRatio, P in years, m_star in Msun, at the
+#                   sampled period, parallax and stellar mass. Light from the
+#                   companion only lowers a0, so no companion up to that mass
+#                   is excluded. 1 (default) stops at an equal-mass companion.
+#                   For a neutron star or black hole use a larger value, e.g.
+#                   --MaxMassRatio 100; 0 removes the limit (a0 up to 1000
+#                   mas, as before). Not applied when the config sets its own
+#                   pl_orba0 prior.
 # ----------------------------------------------------------------------
 StarName = 'Gaia4'
 RunName = 'TestBinaryFit'
 Analysis = 'Single'
 GuessOrbit = True
 DeriveKfromA0 = True
+MaxMassRatio = 1.0
 Nchains = 3
 
 parser = argparse.ArgumentParser(description="Run Astrometric Fit")
@@ -214,10 +240,14 @@ parser.add_argument("--GuessOrbit", choices=["True", "False"], default=str(Guess
                     help="Start the orbit from the Thiele-Innes grid search (True) or from default values (False)")
 parser.add_argument("--DeriveKfromA0", choices=["True", "False"], default=str(DeriveKfromA0),
                     help="Derive the RV semi-amplitude from a0 (True) or sample it on its own (False)")
+parser.add_argument("--MaxMassRatio", type=float, default=MaxMassRatio,
+                    help="Largest companion mass in stellar masses, as the upper edge of the default a0 prior; "
+                         "raise it for neutron stars or black holes, 0 for no limit")
 Arguments = parser.parse_args()
 StarName, RunName, Analysis = Arguments.StarName, Arguments.RunName, Arguments.Analysis
 GuessOrbit = Arguments.GuessOrbit == 'True'
 DeriveKfromA0 = Arguments.DeriveKfromA0 == 'True'
+MaxMassRatio = Arguments.MaxMassRatio
 
 # Single, then the models named in Analysis, in ModelOrder
 RequestedModels = [Name.strip().replace('Binary+RV', 'BinaryRV') for Name in Analysis.split(',') if Name.strip()]
@@ -239,7 +269,8 @@ elif FitAccel:
     Prefix = 'SSAccel_'
 else:
     Prefix = 'SS_'
-RunName = Prefix + '_' + RunName + '_' + StarName
+
+RunName = RunName + '_' + StarName
 print("RunName = ", RunName)
 
 # ----------------------------------------------------------------------
@@ -379,6 +410,15 @@ if AstrometryFilePath.endswith('.xml'):
                                                        only_used_by_agis=True)
 else:
     AstroDataset = load_dr4_epoch_astrometry(AstrometryFilePath, only_used_by_agis=True)
+# Repeated observations are always removed. Transits named in the config's optional
+# drop_transits (transit_id values, comma separated) are removed too.
+Repeated = AstroDataset.duplicated(subset=['transit_id', 't_jyear', 'w']).values
+DropTransits = [int(x) for x in TargetConfig['Astrometry'].get('drop_transits', '').replace(',', ' ').split()]
+Dropped = AstroDataset['transit_id'].isin(DropTransits).values & ~Repeated
+print("Removed {} repeated observations and {} observations of {} transits in drop_transits".format(
+    Repeated.sum(), Dropped.sum(), AstroDataset['transit_id'][Dropped].nunique()))
+AstroDataset = AstroDataset[~(Repeated | Dropped)]
+print_largest_transit_residuals(AstroDataset)
 # Sorting by dt is load-bearing: PlotAstroAL pairs model and data element-wise
 # in its residual panel and is only correct for a time-ordered table.
 # reset_index() without drop=True keeps the loader's row number as 'index'.
@@ -618,7 +658,7 @@ def SampleAndSummarise(model, MapSolution, ModelName, TraceVarNames, SummaryOnly
 
     with model:
         df = pm.summary(trace, var_names=TraceVarNames + SummaryOnlyVarNames,
-                        stat_funcs={"median": np.median}, round_to="none")
+                        stat_funcs={"median": np.median, "mode": posterior_mode}, round_to="none")
     df.reset_index(inplace=True)
     df = df.rename(columns={'index': 'Parameter'})
     df.to_csv(os.path.join(ResultDirectory, 'ChainSummary_{}_{}.csv'.format(ModelName, RunName)), index=False)
@@ -761,9 +801,15 @@ for ModelName in ModelsToRun:
             # that prior until it is redefined below as exp(loga0), the same value.
             a0_mas = ConfigPrior('pl_orba0', Lower=0, GuessTestval=OrbitStart.get('pl_orba0'))
             if a0_mas is None:
-                LogPhotocentreRangeMas = (np.log(1e-5), np.log(1000.0))
-                StartLoga0 = PriorStartValue(OrbitStart.get('loga0'), *LogPhotocentreRangeMas, np.log(1e2), 'loga0')
-                loga0 = pm.Uniform('loga0', lower=LogPhotocentreRangeMas[0], upper=LogPhotocentreRangeMas[1], testval=StartLoga0)
+                # Upper limit: a0 of a dark companion of MaxMassRatio stellar masses at the
+                # sampled period, parallax and stellar mass; 1000 mas with MaxMassRatio 0
+                MinLoga0, MaxLoga0 = np.log(1e-5), np.log(1000.0)
+                if MaxMassRatio > 0:
+                    MaxLoga0 = (tt.log(Parallax) + tt.log(m_star * tt.exp(2 * logperiod_years)) / 3
+                                + np.log(MaxMassRatio / (1 + MaxMassRatio)**(2 / 3)))
+                StartLoga0 = PriorStartValue(OrbitStart.get('loga0'), MinLoga0, float(getattr(MaxLoga0, 'tag', MaxLoga0).test_value
+                                             if MaxMassRatio > 0 else MaxLoga0), np.log(1e-2), 'loga0')
+                loga0 = pm.Uniform('loga0', lower=MinLoga0, upper=MaxLoga0, testval=StartLoga0)
             else:
                 loga0 = pm.Deterministic('loga0', tt.log(a0_mas))
 
